@@ -1,6 +1,6 @@
 name: Deploy Edge Functions to Supabase
 
-# 시세 조회 프록시(supabase/functions/quotes)를 Supabase 에 올린다.
+# 시세 조회 프록시(supabase/functions/pia-quotes)를 Supabase 에 올린다.
 # `supabase login` 은 브라우저를 열어야 해서 개발 환경에 따라 막힌다.
 # 여기서는 대시보드에서 만든 액세스 토큰을 시크릿으로 받아 로그인 없이 배포한다.
 #
@@ -49,9 +49,9 @@ jobs:
         with:
           version: latest
 
-      - name: quotes 함수 배포
+      - name: pia-quotes 함수 배포
         if: steps.guard.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
-        run: supabase functions deploy quotes --project-ref "$SUPABASE_PROJECT_REF"
+        run: supabase functions deploy pia-quotes --project-ref "$SUPABASE_PROJECT_REF"

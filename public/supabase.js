@@ -69,7 +69,8 @@ export async function signOut() {
   writeSession(null);
   if (session === null) return;
   // 서버 쪽 토큰 폐기는 실패해도 로컬 로그아웃은 이미 끝났다.
-  await authRequest("/auth/v1/logout", {}, session.access_token).catch(() => undefined);
+  // 계정을 PFmanager 와 함께 쓰므로 이 로그인만 끝낸다. scope 를 빼면 모든 기기와 앱에서 로그아웃된다.
+  await authRequest("/auth/v1/logout?scope=local", {}, session.access_token).catch(() => undefined);
 }
 
 /** 저장된 세션의 사용자. 로그인한 적이 없거나 세션이 거부되면 null. */

@@ -1,10 +1,13 @@
 -- Andys_PIA 의 테이블과 접근 정책.
 -- Supabase 대시보드의 SQL Editor 에 통째로 붙여넣고 실행한다. 여러 번 실행해도 안전하다.
 --
--- 계좌(accounts)는 돈이 실제로 있는 곳이고, 투자(investments)는 목표 비중으로 관리하는 묶음이다.
--- 보유 자산(holdings)은 반드시 계좌 하나에 속하고, 투자에 담을 때만 자산군(asset_classes)을 가리킨다.
+-- Andys_PFmanager 와 같은 프로젝트에서 실행한다. 그쪽에도 holdings, asset_classes 가 있으므로
+-- 이 앱이 만드는 것에는 모두 pia_ 를 붙인다. 붙이지 않으면 PFmanager 의 테이블과 정책을 건드리게 된다.
+--
+-- 계좌(pia_accounts)는 돈이 실제로 있는 곳이고, 투자(pia_investments)는 목표 비중으로 관리하는 묶음이다.
+-- 보유 자산(pia_holdings)은 반드시 계좌 하나에 속하고, 투자에 담을 때만 자산군(pia_asset_classes)을 가리킨다.
 
-create table if not exists public.accounts (
+create table if not exists public.pia_accounts (
     id         bigint      generated always as identity primary key,
     user_id    uuid        not null default auth.uid() references auth.users (id) on delete cascade,
     name       text        not null check (length(btrim(name)) between 1 and 40),
@@ -15,7 +18,7 @@ create table if not exists public.accounts (
 
 -- 임계치는 목표 비중에 대한 상대 비율(%)이다.
 -- 예: 목표가 50%이고 경고 기준이 20%면, 실제 비중이 40% 이하이거나 60% 이상일 때 경고다.
-create table if not exists public.investments (
+create table if not exists public.pia_investments (
     id          bigint      generated always as identity primary key,
     user_id     uuid        not null default auth.uid() references auth.users (id) on delete cascade,
     name        text        not null check (length(btrim(name)) between 1 and 40),
@@ -25,9 +28,9 @@ create table if not exists public.investments (
 );
 
 -- 이름을 서로 맞바꾸는 수정도 되도록, 중복 검사는 트랜잭션이 끝날 때 한다.
-create table if not exists public.asset_classes (
+create table if not exists public.pia_asset_classes (
     id            bigint  generated always as identity primary key,
-    investment_id bigint  not null references public.investments (id) on delete cascade,
+    investment_id bigint  not null references public.pia_investments (id) on delete cascade,
     name          text    not null check (length(btrim(name)) between 1 and 30),
     target_ratio  numeric not null check (target_ratio between 0 and 100),
     position      integer not null,
@@ -37,10 +40,10 @@ create table if not exists public.asset_classes (
 -- kind 가 'cash' 면 quantity 는 통화 단위의 금액이고 price 는 1 이다.
 -- asset_class_id 가 비어 있으면 투자에 담지 않은 자산이다. 총자산에만 포함된다.
 -- quantity 0 은 "아직 없지만 앞으로 살 종목" 이거나 "전부 판 종목" 이다.
-create table if not exists public.holdings (
+create table if not exists public.pia_holdings (
     id               bigint      generated always as identity primary key,
-    account_id       bigint      not null references public.accounts (id) on delete cascade,
-    asset_class_id   bigint      references public.asset_classes (id) on delete set null,
+    account_id       bigint      not null references public.pia_accounts (id) on delete cascade,
+    asset_class_id   bigint      references public.pia_asset_classes (id) on delete set null,
     is_buy_target    boolean     not null default true,
     kind             text        not null check (kind in ('security', 'cash')),
     name             text        not null check (length(btrim(name)) between 1 and 40),
@@ -54,47 +57,47 @@ create table if not exists public.holdings (
 );
 
 -- 같은 계좌에 같은 종목이나 같은 통화의 현금이 두 줄로 들어가면 두 번 계산된다.
-create unique index if not exists holdings_one_symbol_per_account
-    on public.holdings (account_id, symbol) where kind = 'security' and symbol <> '';
-create unique index if not exists holdings_one_cash_per_currency
-    on public.holdings (account_id, currency) where kind = 'cash';
+create unique index if not exists pia_holdings_one_symbol_per_account
+    on public.pia_holdings (account_id, symbol) where kind = 'security' and symbol <> '';
+create unique index if not exists pia_holdings_one_cash_per_currency
+    on public.pia_holdings (account_id, currency) where kind = 'cash';
 
-create index if not exists idx_asset_classes_investment on public.asset_classes (investment_id);
-create index if not exists idx_holdings_asset_class on public.holdings (asset_class_id);
+create index if not exists idx_pia_asset_classes_investment on public.pia_asset_classes (investment_id);
+create index if not exists idx_pia_holdings_asset_class on public.pia_holdings (asset_class_id);
 
 -- ── 행 수준 보안 ───────────────────────────────────────────────
 -- 브라우저에 실리는 키는 공개되는 값이다. 남의 데이터를 막는 것은 아래 정책뿐이다.
 
-alter table public.accounts enable row level security;
-alter table public.investments enable row level security;
-alter table public.asset_classes enable row level security;
-alter table public.holdings enable row level security;
+alter table public.pia_accounts enable row level security;
+alter table public.pia_investments enable row level security;
+alter table public.pia_asset_classes enable row level security;
+alter table public.pia_holdings enable row level security;
 
-drop policy if exists "own accounts" on public.accounts;
-create policy "own accounts" on public.accounts
+drop policy if exists "own accounts" on public.pia_accounts;
+create policy "own accounts" on public.pia_accounts
     for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
-drop policy if exists "own investments" on public.investments;
-create policy "own investments" on public.investments
+drop policy if exists "own investments" on public.pia_investments;
+create policy "own investments" on public.pia_investments
     for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
--- 아래 두 정책의 하위 질의에도 accounts·investments·asset_classes 의 정책이 적용되므로
+-- 아래 두 정책의 하위 질의에도 pia_accounts·pia_investments·pia_asset_classes 의 정책이 적용되므로
 -- 내 것이 아닌 행은 존재하지 않는 것으로 처리된다.
-drop policy if exists "own asset classes" on public.asset_classes;
-create policy "own asset classes" on public.asset_classes
+drop policy if exists "own asset classes" on public.pia_asset_classes;
+create policy "own asset classes" on public.pia_asset_classes
     for all
-    using (exists (select 1 from public.investments i where i.id = investment_id))
-    with check (exists (select 1 from public.investments i where i.id = investment_id));
+    using (exists (select 1 from public.pia_investments i where i.id = investment_id))
+    with check (exists (select 1 from public.pia_investments i where i.id = investment_id));
 
-drop policy if exists "own holdings" on public.holdings;
-create policy "own holdings" on public.holdings
+drop policy if exists "own holdings" on public.pia_holdings;
+create policy "own holdings" on public.pia_holdings
     for all
-    using (exists (select 1 from public.accounts a where a.id = account_id))
+    using (exists (select 1 from public.pia_accounts a where a.id = account_id))
     with check (
-        exists (select 1 from public.accounts a where a.id = account_id)
+        exists (select 1 from public.pia_accounts a where a.id = account_id)
         and (
             asset_class_id is null
-            or exists (select 1 from public.asset_classes c where c.id = asset_class_id)
+            or exists (select 1 from public.pia_asset_classes c where c.id = asset_class_id)
         )
     );
 
@@ -104,7 +107,7 @@ create policy "own holdings" on public.holdings
 --
 -- p_id 가 null 이면 새로 만든다. p_classes 는 [{"id": 3 또는 null, "name": "주식", "target_ratio": "60"}].
 -- 목록에서 빠진 자산군은 지워지고, 거기 담겨 있던 자산은 투자에 담지 않은 상태가 된다.
-create or replace function public.save_investment(
+create or replace function public.pia_save_investment(
     p_id bigint, p_name text, p_warning_pct numeric, p_caution_pct numeric, p_classes jsonb
 )
 returns bigint
@@ -120,11 +123,11 @@ begin
     end if;
 
     if v_id is null then
-        insert into public.investments (name, warning_pct, caution_pct)
+        insert into public.pia_investments (name, warning_pct, caution_pct)
         values (p_name, p_warning_pct, p_caution_pct)
         returning id into v_id;
     else
-        update public.investments
+        update public.pia_investments
         set name = p_name, warning_pct = p_warning_pct, caution_pct = p_caution_pct
         where id = v_id;
         if not found then
@@ -132,24 +135,24 @@ begin
         end if;
     end if;
 
-    delete from public.asset_classes a
+    delete from public.pia_asset_classes a
     where a.investment_id = v_id
       and not exists (
           select 1 from jsonb_array_elements(p_classes) c where (c ->> 'id')::bigint = a.id
       );
 
-    update public.asset_classes a
+    update public.pia_asset_classes a
     set name = c.item ->> 'name', target_ratio = (c.item ->> 'target_ratio')::numeric, position = c.ord
     from jsonb_array_elements(p_classes) with ordinality as c (item, ord)
     where a.investment_id = v_id and a.id = (c.item ->> 'id')::bigint;
 
-    insert into public.asset_classes (investment_id, name, target_ratio, position)
+    insert into public.pia_asset_classes (investment_id, name, target_ratio, position)
     select v_id, c.item ->> 'name', (c.item ->> 'target_ratio')::numeric, c.ord
     from jsonb_array_elements(p_classes) with ordinality as c (item, ord)
     where c.item ->> 'id' is null;
 
     -- 다른 화면에서 이미 지운 자산군이 섞여 있으면 합계가 어긋난다. 저장 결과로 한 번 더 확인한다.
-    if (select coalesce(sum(target_ratio), 0) from public.asset_classes where investment_id = v_id) <> 100 then
+    if (select coalesce(sum(target_ratio), 0) from public.pia_asset_classes where investment_id = v_id) <> 100 then
         raise exception '자산군이 다른 곳에서 바뀌었습니다. 새로고침한 뒤 다시 저장해 주세요.';
     end if;
 
@@ -160,11 +163,11 @@ $$;
 -- ── 접근 권한 ─────────────────────────────────────────────────
 -- 로그인한 사용자에게만 준다. 비로그인(anon)에게는 아무 권한도 주지 않는다.
 
-revoke all on public.accounts, public.investments, public.asset_classes, public.holdings from anon;
-revoke execute on function public.save_investment(bigint, text, numeric, numeric, jsonb) from public, anon;
+revoke all on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings from anon;
+revoke execute on function public.pia_save_investment(bigint, text, numeric, numeric, jsonb) from public, anon;
 
 grant usage on schema public to authenticated;
 grant select, insert, update, delete
-    on public.accounts, public.investments, public.asset_classes, public.holdings
+    on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings
     to authenticated;
-grant execute on function public.save_investment(bigint, text, numeric, numeric, jsonb) to authenticated;
+grant execute on function public.pia_save_investment(bigint, text, numeric, numeric, jsonb) to authenticated;

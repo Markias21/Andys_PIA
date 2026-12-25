@@ -2,7 +2,7 @@
  * 시세·환율 조회.
  *
  * 브라우저는 네이버 증권을 직접 부를 수 없다(CORS 차단). Supabase Edge Function
- * `quotes` 가 대신 불러 주며, 여기서는 그 응답을 앱이 쓰는 모양으로 다듬는다.
+ * `pia-quotes` 가 대신 불러 주며, 여기서는 그 응답을 앱이 쓰는 모양으로 다듬는다.
  * 응답 오류로 화면이 멈추지 않도록, 못 가져온 값은 조용히 빠진다.
  */
 
@@ -33,7 +33,7 @@ const NOT_DEPLOYED =
  */
 async function callQuotes(query) {
   try {
-    return await callFunction("quotes", query);
+    return await callFunction("pia-quotes", query);
   } catch (failure) {
     if (!(failure instanceof ApiError)) throw failure;
     if (failure.status === 404 || (failure.status === 0 && navigator.onLine)) {

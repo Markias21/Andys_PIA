@@ -14,7 +14,7 @@ import {
   quoteUrl,
   rateUrl,
   searchUrl,
-} from "../supabase/functions/quotes/naver.js";
+} from "../supabase/functions/pia-quotes/naver.js";
 
 test("국내 종목과 해외 종목은 서로 다른 주소로 간다", () => {
   // 국내 코드는 숫자로 시작하는 여섯 자리다. 해외 티커는 숫자로 시작하지 않는다.

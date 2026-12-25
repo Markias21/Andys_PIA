@@ -8,7 +8,7 @@
  * Supabase 가 요청의 JWT 를 먼저 검증하므로 로그인한 사용자만 닿는다.
  * 시세는 공개 정보라 사용자별 권한 검사는 하지 않는다.
  *
- * 배포: supabase functions deploy quotes  (README 참고)
+ * 배포: supabase functions deploy pia-quotes  (README 참고)
  *
  *   GET ?search=삼성전자        → { items: [{symbol, name, market, nation}] }
  *   GET ?symbols=005930,AAPL.O  → { quotes: [{symbol, name, price, currency, ...}] }

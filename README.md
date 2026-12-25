@@ -10,11 +10,12 @@
 
 ### 1. Supabase
 
-1. [supabase.com](https://supabase.com)에서 새 프로젝트를 만든다. 리전은 서울(ap-northeast-2)로 한다.
-2. **SQL Editor**에 [`supabase/schema.sql`](supabase/schema.sql)을 붙여넣고 실행한다. 여러 번 실행해도 안전하다.
-3. **Authentication → Users → Add user**에서 본인 계정을 만든다. 앱에는 가입 화면이 없다.
-4. **Authentication → Sign In / Providers**에서 **Allow new users to sign up**을 끈다. 다른 사람이 계정을 만들지 못하게 한다.
-5. Project URL과 Publishable key(`sb_publishable_…`)를 확인해 둔다. `service_role`·`secret` 키는 쓰지 않는다.
+Andys_PFmanager와 같은 프로젝트를 쓴다. 새 프로젝트를 만들지 않는다.
+이 앱이 만드는 테이블과 함수에는 모두 `pia_`(Edge Function은 `pia-`)가 붙어 PFmanager와 섞이지 않는다.
+
+1. PFmanager가 쓰는 프로젝트의 **SQL Editor**에 [`supabase/schema.sql`](supabase/schema.sql)을 붙여넣고 실행한다. 여러 번 실행해도 안전하다.
+2. 로그인은 PFmanager에서 쓰던 이메일과 비밀번호로 한다. 가입 설정은 PFmanager가 쓰고 있으므로 바꾸지 않는다.
+3. Project URL과 Publishable key(`sb_publishable_…`)는 PFmanager와 같은 값이다. `service_role`·`secret` 키는 쓰지 않는다.
 
 ### 2. PC에서 실행하기
 
@@ -28,7 +29,7 @@ npm test                  # 테스트
 
 ### 3. 시세 조회 켜기
 
-종목 검색, 현재가, 환율은 Supabase Edge Function `quotes`가 네이버 증권에서 대신 받아 온다.
+종목 검색, 현재가, 환율은 Supabase Edge Function `pia-quotes`가 네이버 증권에서 대신 받아 온다.
 배포하지 않아도 앱은 동작하지만 현재가를 직접 입력해야 하고, 외화 자산은 환율을 몰라 계산하지 못한다.
 
 1. https://supabase.com/dashboard/account/tokens 에서 액세스 토큰을 만든다.

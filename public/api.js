@@ -24,18 +24,18 @@ export const api = {
   async loadSnapshot() {
     // NUMERIC 을 JSON 숫자로 받으면 부동소수점을 거치므로 문자열로 바꿔 받는다.
     const [accounts, holdings, investments, classes] = await Promise.all([
-      select("accounts", { select: "id,name,broker,kind", order: "id" }),
-      select("holdings", {
+      select("pia_accounts", { select: "id,name,broker,kind", order: "id" }),
+      select("pia_holdings", {
         select:
           "id,account_id,asset_class_id,is_buy_target,kind,name,symbol,currency," +
           "quantity::text,price::text,price_updated_at",
         order: "kind.desc,id",
       }),
-      select("investments", {
+      select("pia_investments", {
         select: "id,name,warning_pct::text,caution_pct::text",
         order: "id",
       }),
-      select("asset_classes", {
+      select("pia_asset_classes", {
         select: "id,investment_id,name,target_ratio::text",
         order: "position,id",
       }),
@@ -57,7 +57,7 @@ export const api = {
       quotes.map((quote) =>
         // 통화가 다르면 다른 종목이거나 잘못 입력한 것이다. 단가를 덮어쓰지 않는다.
         update(
-          "holdings",
+          "pia_holdings",
           { symbol: `eq.${quote.symbol}`, currency: `eq.${quote.currency}` },
           { price: quote.price, price_updated_at: now },
         ),
@@ -68,39 +68,39 @@ export const api = {
 
   async saveAccount(id, input) {
     const row = normalizeAccount(input);
-    const [saved] = id ? await update("accounts", byId(id), row) : await insert("accounts", [row]);
+    const [saved] = id ? await update("pia_accounts", byId(id), row) : await insert("pia_accounts", [row]);
     return found(saved).id;
   },
 
   async deleteAccount(id) {
-    await remove("accounts", byId(id));
+    await remove("pia_accounts", byId(id));
   },
 
   /** pricedAt 은 단가를 시세에서 가져온 시각이다. 직접 입력한 단가면 비운다. */
   async addHolding(accountId, input, pricedAt = null) {
     const row = normalizeHolding(input);
-    await insert("holdings", [{ ...row, account_id: accountId, price_updated_at: pricedAt }]);
+    await insert("pia_holdings", [{ ...row, account_id: accountId, price_updated_at: pricedAt }]);
   },
 
   async updateHolding(id, input, pricedAt = null) {
     const { name, symbol, currency, quantity, price } = normalizeHolding(input);
     const patch = { name, symbol, currency, quantity, price, price_updated_at: pricedAt };
-    found((await update("holdings", byId(id), patch))[0]);
+    found((await update("pia_holdings", byId(id), patch))[0]);
   },
 
   async deleteHolding(id) {
-    await remove("holdings", byId(id));
+    await remove("pia_holdings", byId(id));
   },
 
   /** 자산을 투자의 자산군에 담는다. assetClassId 가 null 이면 투자에서 뺀다. */
   async assignHolding(id, { assetClassId, isBuyTarget }) {
     const patch = { asset_class_id: assetClassId, is_buy_target: isBuyTarget };
-    found((await update("holdings", byId(id), patch))[0]);
+    found((await update("pia_holdings", byId(id), patch))[0]);
   },
 
   async saveInvestment(id, input) {
     const { name, warningPct, cautionPct, classes } = normalizeInvestment(input);
-    return rpc("save_investment", {
+    return rpc("pia_save_investment", {
       p_id: id,
       p_name: name,
       p_warning_pct: warningPct,
@@ -114,7 +114,7 @@ export const api = {
   },
 
   async deleteInvestment(id) {
-    await remove("investments", byId(id));
+    await remove("pia_investments", byId(id));
   },
 };
 
