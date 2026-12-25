@@ -1,8 +1,25 @@
+# 비밀값. 예시 파일(.env.example)만 커밋한다.
 .env
-node_modules/
+.env.*
+!.env.example
+
+# 증권사에서 내려받은 키 파일 (키움: 계좌번호_appkey.txt, 계좌번호_appsecret.txt)
+*appkey*.txt
+*appsecret*.txt
+*secretkey*.txt
+*.key
+*.pem
+*.pfx
+*.p12
+
+# PC 실행기가 남기는 토큰, 주문 기록, 로그
+agent/data/
+*.log
 
 # 접속 정보를 담은 생성 파일. scripts/write-config.js 가 만든다.
 public/config.js
+
+node_modules/
 
 # 아이콘 생성 도구용
 __pycache__/

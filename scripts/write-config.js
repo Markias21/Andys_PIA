@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { assertPublicKey } from "./supabase-key.js";
 import { normalizeProjectUrl } from "./supabase-url.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -21,6 +22,7 @@ const env = { ...readDotEnv(join(ROOT, ".env")), ...process.env };
 const { url, warning } = normalizeProjectUrl(env.SUPABASE_URL);
 if (warning) console.warn(`경고: SUPABASE_URL — ${warning}`);
 const anonKey = (env.SUPABASE_ANON_KEY ?? "").trim();
+assertPublicKey(anonKey);
 
 writeFileSync(
   OUTPUT,
