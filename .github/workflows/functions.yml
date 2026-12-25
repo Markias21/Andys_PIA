@@ -47,11 +47,13 @@ jobs:
       - if: steps.guard.outputs.ready == 'true'
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # 주 버전이 바뀌면 명령이 달라질 수 있어 확인한 버전으로 고정한다.
+          version: 3.8.0
 
       - name: pia-quotes 함수 배포
         if: steps.guard.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
-        run: supabase functions deploy pia-quotes --project-ref "$SUPABASE_PROJECT_REF"
+        # 사람이 답할 수 없는 환경이라 --yes 로 미리 동의한다. 없으면 배포하지 않고 멈춘다.
+        run: supabase functions deploy pia-quotes --remote="$SUPABASE_PROJECT_REF" --yes
