@@ -5,7 +5,7 @@
  * "Invalid CORS request" 로 막는다. 정적 PWA 인 이 앱이 시세를 얻으려면
  * 중간에서 대신 불러 주는 곳이 하나 필요하고, 그게 여기다.
  *
- * Supabase 가 요청의 JWT 를 먼저 검증하므로 로그인한 사용자만 닿는다.
+ * 로그인한 사용자만 쓸 수 있다 (session.js 참고).
  * 시세는 공개 정보라 사용자별 권한 검사는 하지 않는다.
  *
  * 배포: supabase functions deploy pia-quotes  (README 참고)
@@ -25,9 +25,10 @@ import {
   rateUrl,
   searchUrl,
 } from "./naver.js";
+import { isSignedIn } from "./session.js";
 
 // 브라우저는 앱이 올라간 오리진에서 오지만 그 주소는 배포처마다 다르다.
-// 시세는 공개 정보이고 접근은 JWT 가 막으므로 오리진은 제한하지 않는다.
+// 시세는 공개 정보이고 로그인 여부를 따로 확인하므로 오리진은 제한하지 않는다.
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type",
@@ -55,6 +56,10 @@ Deno.serve(async (request) => {
 
   const params = new URL(request.url).searchParams;
   try {
+    if (!(await isSignedIn(request.headers, Deno.env.get("SUPABASE_URL")))) {
+      return fail(401, "로그인이 필요합니다.");
+    }
+
     const search = params.get("search");
     if (search !== null) return ok({ items: await searchAssets(search) });
 
