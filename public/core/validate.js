@@ -1,0 +1,135 @@
+/** 화면이 보낸 입력값의 검증과 정규화. 숫자는 정밀도를 잃지 않도록 Dec 로 돌려준다. */
+
+import { isAccountKind, isBroker } from "./accounts.js";
+import { BASE_CURRENCY, isSupportedCurrency, labelOf } from "./currency.js";
+import { ZERO, compare, dec, isDecimal, sum } from "./decimal.js";
+import { ValidationError } from "./errors.js";
+import { roundRatio } from "./rebalance.js";
+
+export const MAX_ASSET_CLASSES = 10;
+export const DEFAULT_WARNING_PCT = "20";
+export const DEFAULT_CAUTION_PCT = "10";
+
+const HUNDRED = dec("100");
+const ONE = dec("1");
+const MAX_THRESHOLD_PCT = dec("1000");
+
+const NAME_LENGTH = 40;
+const CLASS_NAME_LENGTH = 30;
+const SYMBOL_LENGTH = 20;
+
+export function normalizeAccount(input) {
+  if (!isBroker(input?.broker)) throw new ValidationError("증권사를 골라 주세요.");
+  if (!isAccountKind(input?.kind)) throw new ValidationError("계좌 종류를 골라 주세요.");
+  return { name: text(input.name, "계좌 이름", NAME_LENGTH), broker: input.broker, kind: input.kind };
+}
+
+/**
+ * 보유 자산 입력값.
+ *
+ * 현금은 금액 자체가 수량이고 단가는 언제나 1 이다. 그래서 종목과 같은 방법
+ * (수량 × 단가 × 환율)으로 평가액을 구할 수 있다.
+ * 종목의 수량은 0 이어도 된다. 아직 없지만 앞으로 살 종목을 미리 넣어 두기 위해서다.
+ */
+export function normalizeHolding(input) {
+  const currency = String(input?.currency ?? BASE_CURRENCY).toUpperCase();
+  if (!isSupportedCurrency(currency)) throw new ValidationError("지원하지 않는 통화입니다.");
+
+  if (input?.kind === "cash") {
+    return {
+      kind: "cash",
+      name: labelOf(currency),
+      symbol: "",
+      currency,
+      quantity: nonNegative(input.quantity, "금액"),
+      price: ONE,
+    };
+  }
+  return {
+    kind: "security",
+    name: text(input?.name, "종목 이름", NAME_LENGTH),
+    symbol: optionalText(input?.symbol, "종목 코드", SYMBOL_LENGTH).toUpperCase(),
+    currency,
+    quantity: nonNegative(input?.quantity, "수량"),
+    price: positive(input?.price, "현재가"),
+  };
+}
+
+/** @param {{name, warningPct, cautionPct, classes: {id?: number, name, targetRatio}[]}} input */
+export function normalizeInvestment(input) {
+  const name = text(input?.name, "투자 이름", NAME_LENGTH);
+  const rows = Array.isArray(input?.classes) ? input.classes : [];
+  if (rows.length < 1) throw new ValidationError("자산군을 하나 이상 만들어 주세요.");
+  if (rows.length > MAX_ASSET_CLASSES) {
+    throw new ValidationError(`자산군은 최대 ${MAX_ASSET_CLASSES}개까지 만들 수 있습니다.`);
+  }
+
+  const classes = rows.map((row) => ({
+    id: row.id ?? null,
+    name: text(row?.name, "자산군 이름", CLASS_NAME_LENGTH),
+    targetRatio: ratio(row?.targetRatio),
+  }));
+  if (new Set(classes.map((row) => row.name)).size !== classes.length) {
+    throw new ValidationError("자산군 이름은 중복될 수 없습니다.");
+  }
+  const total = sum(classes.map((row) => row.targetRatio));
+  if (compare(total, HUNDRED) !== 0) {
+    throw new ValidationError(`목표 비중의 합은 100%여야 합니다. (현재 ${total}%)`);
+  }
+
+  const warningPct = threshold(input?.warningPct, "경고 기준");
+  const cautionPct = threshold(input?.cautionPct, "주의 기준");
+  if (compare(cautionPct, warningPct) > 0) {
+    throw new ValidationError("주의 기준은 경고 기준보다 클 수 없습니다.");
+  }
+  return { name, classes, warningPct, cautionPct };
+}
+
+/* ── 공통 ───────────────────────────────────────────────────── */
+
+function text(value, label, maxLength) {
+  const trimmed = optionalText(value, label, maxLength);
+  if (trimmed === "") throw new ValidationError(`${label}을(를) 입력해 주세요.`);
+  return trimmed;
+}
+
+function optionalText(value, label, maxLength) {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (trimmed.length > maxLength) {
+    throw new ValidationError(`${label}은(는) ${maxLength}자까지 입력할 수 있습니다.`);
+  }
+  return trimmed;
+}
+
+function number(value, label) {
+  if (!isDecimal(value)) throw new ValidationError(`${label}은(는) 숫자로 입력해 주세요.`);
+  return dec(value);
+}
+
+function nonNegative(value, label) {
+  const parsed = number(value, label);
+  if (compare(parsed, ZERO) < 0) throw new ValidationError(`${label}은(는) 0 이상이어야 합니다.`);
+  return parsed;
+}
+
+function positive(value, label) {
+  const parsed = number(value, label);
+  if (compare(parsed, ZERO) <= 0) throw new ValidationError(`${label}은(는) 0보다 커야 합니다.`);
+  return parsed;
+}
+
+function ratio(value) {
+  const parsed = roundRatio(number(value, "목표 비중"));
+  if (compare(parsed, ZERO) < 0 || compare(parsed, HUNDRED) > 0) {
+    throw new ValidationError("목표 비중은 0에서 100 사이여야 합니다.");
+  }
+  return parsed;
+}
+
+function threshold(value, label) {
+  const parsed = roundRatio(number(value, label));
+  if (compare(parsed, ZERO) <= 0 || compare(parsed, MAX_THRESHOLD_PCT) > 0) {
+    throw new ValidationError(`${label}은(는) 0보다 크고 ${MAX_THRESHOLD_PCT}% 이하여야 합니다.`);
+  }
+  return parsed;
+}

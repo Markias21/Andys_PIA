@@ -1,0 +1,134 @@
+/** 계좌: 목록, 상세, 계좌 입력. */
+
+import { ACCOUNT_KINDS, BROKERS, describeAccount } from "../core/accounts.js";
+import {
+  backLink,
+  card,
+  dateTime,
+  el,
+  emptyState,
+  field,
+  form,
+  linkButton,
+  money,
+  moneyIn,
+  pageHead,
+  quantityIn,
+  selectInput,
+} from "../ui.js";
+
+export function accountListView({ accounts }) {
+  return el(
+    "div",
+    {},
+    pageHead("계좌", linkButton("#/accounts/new", "+ 계좌 추가", "btn--sm")),
+    accounts.length === 0
+      ? emptyState("아직 계좌가 없습니다", "위탁종합, ISA, 금현물 등 사용하는 계좌를 추가해 주세요.")
+      : el(
+          "div",
+          { class: "stack" },
+          accounts.map((account) =>
+            el(
+              "a",
+              { class: "card row", href: `#/accounts/${account.id}` },
+              el(
+                "span",
+                { class: "row__name" },
+                account.name,
+                el("span", { class: "row__meta", text: describeAccount(account) }),
+              ),
+              el("span", { class: "row__value", text: money(account.total) }),
+            ),
+          ),
+        ),
+  );
+}
+
+export function accountDetailView(account, { onRefreshPrices }) {
+  const base = `#/accounts/${account.id}`;
+  const hasSymbols = account.holdings.some((holding) => holding.symbol !== "");
+  return el(
+    "div",
+    {},
+    backLink("#/accounts", "계좌"),
+    pageHead(account.name, linkButton(`${base}/edit`, "수정", "btn--ghost btn--sm")),
+    el("p", { class: "subtitle", text: describeAccount(account) }),
+    el("p", { class: "total", text: money(account.total) }),
+    card(
+      el(
+        "div",
+        { class: "card__head" },
+        el("h2", { class: "card__title", text: "보유 자산" }),
+        hasSymbols &&
+          el("button", {
+            class: "btn btn--ghost btn--sm",
+            type: "button",
+            text: "시세 갱신",
+            onclick: onRefreshPrices,
+          }),
+      ),
+      account.holdings.length === 0
+        ? el("p", { class: "hint", text: "보유한 종목과 현금을 추가해 주세요." })
+        : account.holdings.map((holding) => holdingRow(holding, account)),
+      el("div", { class: "btn-row" }, linkButton(`${base}/holdings/new`, "+ 자산 추가", "btn--secondary")),
+    ),
+  );
+}
+
+function holdingRow(holding, account) {
+  const isCash = holding.kind === "cash";
+  const details = isCash
+    ? moneyIn(holding.quantity, holding.currency)
+    : [
+        quantityIn(holding.quantity, account.kind),
+        moneyIn(holding.price, holding.currency),
+        holding.priceUpdatedAt ? `${dateTime(holding.priceUpdatedAt)} 시세` : "직접 입력한 가격",
+      ].join(" · ");
+  return el(
+    "a",
+    { class: "row", href: `#/accounts/${account.id}/holdings/${holding.id}` },
+    el("span", { class: "row__name" }, holding.name, el("span", { class: "row__meta", text: details })),
+    el("span", { class: "row__value", text: money(holding.value) }),
+  );
+}
+
+/** @param {object | null} account 없으면 새 계좌 */
+export function accountFormView(account, { onSubmit, onDelete }) {
+  const name = el("input", {
+    type: "text",
+    value: account?.name ?? "",
+    placeholder: "예: 키움 ISA",
+    maxLength: 40,
+    required: true,
+  });
+  const broker = selectInput(BROKERS, account?.broker);
+  const kind = selectInput(ACCOUNT_KINDS, account?.kind);
+  const cancelHref = account ? `#/accounts/${account.id}` : "#/accounts";
+
+  return el(
+    "div",
+    {},
+    pageHead(account ? "계좌 수정" : "계좌 추가"),
+    el(
+      "div",
+      { class: "card" },
+      form(
+        {
+          submitText: "저장",
+          cancelHref,
+          onSubmit: () => onSubmit({ name: name.value, broker: broker.value, kind: kind.value }),
+        },
+        field("계좌 이름", name, { hint: "알아보기 쉬운 별칭을 적어 주세요. 계좌번호는 적지 않아도 됩니다." }),
+        field("증권사", broker),
+        field("계좌 종류", kind),
+      ),
+    ),
+    account &&
+      el("button", {
+        class: "btn btn--danger btn--block",
+        type: "button",
+        text: "계좌 삭제",
+        onclick: onDelete,
+      }),
+  );
+}

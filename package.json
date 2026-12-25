@@ -1,0 +1,17 @@
+{
+  "name": "andys-pia",
+  "version": "0.1.0",
+  "description": "여러 계좌에 나뉜 자산을 목표 비중으로 관리하는 패시브 투자 도우미",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "config": "node scripts/write-config.js",
+    "predev": "npm run config",
+    "dev": "node dev-server.js",
+    "pretest": "npm run config",
+    "test": "node --test \"test/**/*.test.js\""
+  }
+}

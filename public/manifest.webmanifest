@@ -1,0 +1,16 @@
+{
+  "name": "Andys PIA",
+  "short_name": "PIA",
+  "description": "여러 계좌에 나뉜 자산을 목표 비중으로 관리하는 패시브 투자 도우미",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f2e2a",
+  "theme_color": "#0f2e2a",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

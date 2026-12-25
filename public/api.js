@@ -1,0 +1,133 @@
+/**
+ * 화면이 쓰는 데이터 창구. 입력 검증 → 저장 → 자산 현황 조립을 잇는다.
+ *
+ * 한 사람이 쓰는 앱이라 데이터가 적다. 그래서 화면마다 따로 조회하지 않고
+ * 전체를 한 번에 읽어 자산 현황(snapshot) 하나로 만든다.
+ */
+
+import { BASE_CURRENCY } from "./core/currency.js";
+import { dec } from "./core/decimal.js";
+import { ApiError } from "./core/errors.js";
+import { buildSnapshot } from "./core/snapshot.js";
+import { normalizeAccount, normalizeHolding, normalizeInvestment } from "./core/validate.js";
+import { fetchQuotes, fetchRates, searchAssets } from "./quotes.js";
+import { currentUser, insert, remove, rpc, select, signIn, signOut, update } from "./supabase.js";
+
+const byId = (id) => ({ id: `eq.${id}` });
+
+export const api = {
+  currentUser,
+  signIn,
+  signOut,
+  searchAssets,
+
+  async loadSnapshot() {
+    // NUMERIC 을 JSON 숫자로 받으면 부동소수점을 거치므로 문자열로 바꿔 받는다.
+    const [accounts, holdings, investments, classes] = await Promise.all([
+      select("accounts", { select: "id,name,broker,kind", order: "id" }),
+      select("holdings", {
+        select:
+          "id,account_id,asset_class_id,is_buy_target,kind,name,symbol,currency," +
+          "quantity::text,price::text,price_updated_at",
+        order: "kind.desc,id",
+      }),
+      select("investments", {
+        select: "id,name,warning_pct::text,caution_pct::text",
+        order: "id",
+      }),
+      select("asset_classes", {
+        select: "id,investment_id,name,target_ratio::text",
+        order: "position,id",
+      }),
+    ]);
+    const rates = await loadRates(holdings.map((holding) => holding.currency));
+    return buildSnapshot({ accounts, holdings, investments, classes }, rates);
+  },
+
+  /** 종목 하나의 현재가. 시세가 없으면 null. */
+  async getQuote(symbol) {
+    return (await fetchQuotes([symbol])).get(symbol) ?? null;
+  },
+
+  /** 시세를 받아 저장한다. @returns {Promise<number>} 새로 받은 종목 수 */
+  async refreshPrices(symbols) {
+    const quotes = [...(await fetchQuotes(symbols)).values()];
+    const now = new Date().toISOString();
+    await Promise.all(
+      quotes.map((quote) =>
+        // 통화가 다르면 다른 종목이거나 잘못 입력한 것이다. 단가를 덮어쓰지 않는다.
+        update(
+          "holdings",
+          { symbol: `eq.${quote.symbol}`, currency: `eq.${quote.currency}` },
+          { price: quote.price, price_updated_at: now },
+        ),
+      ),
+    );
+    return quotes.length;
+  },
+
+  async saveAccount(id, input) {
+    const row = normalizeAccount(input);
+    const [saved] = id ? await update("accounts", byId(id), row) : await insert("accounts", [row]);
+    return found(saved).id;
+  },
+
+  async deleteAccount(id) {
+    await remove("accounts", byId(id));
+  },
+
+  /** pricedAt 은 단가를 시세에서 가져온 시각이다. 직접 입력한 단가면 비운다. */
+  async addHolding(accountId, input, pricedAt = null) {
+    const row = normalizeHolding(input);
+    await insert("holdings", [{ ...row, account_id: accountId, price_updated_at: pricedAt }]);
+  },
+
+  async updateHolding(id, input, pricedAt = null) {
+    const { name, symbol, currency, quantity, price } = normalizeHolding(input);
+    const patch = { name, symbol, currency, quantity, price, price_updated_at: pricedAt };
+    found((await update("holdings", byId(id), patch))[0]);
+  },
+
+  async deleteHolding(id) {
+    await remove("holdings", byId(id));
+  },
+
+  /** 자산을 투자의 자산군에 담는다. assetClassId 가 null 이면 투자에서 뺀다. */
+  async assignHolding(id, { assetClassId, isBuyTarget }) {
+    const patch = { asset_class_id: assetClassId, is_buy_target: isBuyTarget };
+    found((await update("holdings", byId(id), patch))[0]);
+  },
+
+  async saveInvestment(id, input) {
+    const { name, warningPct, cautionPct, classes } = normalizeInvestment(input);
+    return rpc("save_investment", {
+      p_id: id,
+      p_name: name,
+      p_warning_pct: warningPct,
+      p_caution_pct: cautionPct,
+      p_classes: classes.map((row) => ({
+        id: row.id,
+        name: row.name,
+        target_ratio: row.targetRatio,
+      })),
+    });
+  },
+
+  async deleteInvestment(id) {
+    await remove("investments", byId(id));
+  },
+};
+
+/** 환율 조회가 실패해도 화면은 떠야 한다. 빠진 통화는 자산 현황이 '알 수 없음' 으로 다룬다. */
+async function loadRates(currencies) {
+  try {
+    return await fetchRates(currencies);
+  } catch {
+    return new Map([[BASE_CURRENCY, dec("1")]]);
+  }
+}
+
+function found(row) {
+  if (!row) throw new ApiError(404, "이미 삭제되었거나 찾을 수 없는 항목입니다.");
+  return row;
+}

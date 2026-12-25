@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0f2e2a" />
+    <title>Andys PIA</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icons/icon-192.png" type="image/png" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-title" content="PIA" />
+  </head>
+  <body>
+    <header class="topbar" id="topbar" hidden>
+      <a class="topbar__brand" href="#/">Andys PIA</a>
+      <button class="btn btn--ghost btn--sm" id="logout-button" type="button">로그아웃</button>
+    </header>
+
+    <main class="view" id="view"></main>
+
+    <nav class="tabbar" id="tabbar" aria-label="주 메뉴" hidden>
+      <a href="#/" data-tab="">홈</a>
+      <a href="#/accounts" data-tab="accounts">계좌</a>
+      <a href="#/investments" data-tab="investments">투자</a>
+    </nav>
+
+    <div class="toast" id="toast" role="status" hidden></div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
