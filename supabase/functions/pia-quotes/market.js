@@ -2,7 +2,21 @@
  * 네이버 증권에서 시세와 환율을 받아 온다. 시세 함수(pia-quotes)와 알림 함수(pia-notify)가 함께 쓴다.
  */
 
-import { parseQuote, parseRate, parseSearch, quoteUrl, rateUrl, searchUrl } from "./naver.js";
+import {
+  chartUrl,
+  goldPageUrl,
+  isGold,
+  parseChart,
+  parsePage,
+  parseQuote,
+  parseRate,
+  parseSearch,
+  quoteUnit,
+  quoteUrl,
+  ratePageUrl,
+  rateUrl,
+  searchUrl,
+} from "./naver.js";
 
 // 네이버는 사람이 쓰는 브라우저를 기대한다. 기본 UA 로는 403 이 온다.
 const BROWSER_HEADERS = {
@@ -14,6 +28,7 @@ const BROWSER_HEADERS = {
 const CACHE_TTL_MS = 60_000;
 const MAX_CACHE_ENTRIES = 500;
 const UPSTREAM_TIMEOUT_MS = 8_000;
+const MAX_PAGES = 8; // 지난 시세를 거슬러 올라갈 한도. 한 쪽이 60일이라 1년 반이 넘는다.
 
 /** 같은 종목을 여러 화면이 잇달아 물어도 제공처를 한 번만 부르게 한다. 주소 → {at, value} */
 const cache = new Map();
@@ -36,6 +51,35 @@ export function fetchRates(currencies) {
       ? { currency, price: "1", unit: "1", quoted_at: null }
       : parseRate(currency, await load(rateUrl(currency))),
   );
+}
+
+/** 날짜별 종가 [날짜, 종가] 를 날짜순으로 준다. 가져오지 못한 종목은 빠진다. */
+export function fetchCloses(symbols, from, to) {
+  return settleAll(symbols, async (symbol) => ({
+    symbol,
+    days: isGold(symbol)
+      ? await loadPages((page) => goldPageUrl(symbol, page), from, to)
+      : parseChart(await load(chartUrl(symbol, from, to))),
+  }));
+}
+
+/** 날짜별 고시 환율. 가져오지 못한 통화는 빠진다. */
+export function fetchPastRates(currencies, from, to) {
+  return settleAll(currencies, async (currency) => ({
+    currency,
+    unit: quoteUnit(currency),
+    days: await loadPages((page) => ratePageUrl(currency, page), from, to),
+  }));
+}
+
+async function loadPages(urlOf, from, to) {
+  const days = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const rows = parsePage(await load(urlOf(page)));
+    days.push(...rows);
+    if (rows.length === 0 || rows.at(-1)[0] <= from) break;
+  }
+  return days.filter(([date]) => date >= from && date <= to).reverse();
 }
 
 /**

@@ -140,8 +140,8 @@ test("위탁종합은 원화와 달러 잔고를, ISA 는 원화 잔고만 읽�
   assert.deepEqual((await isa.getBalance("isa")).map(({ currency }) => currency), ["KRW"]);
 });
 
-test("거래내역에 조회 구분으로 입출금과 매매를 표시하고, 통화에 맞는 금액을 쓴다", async () => {
-  const buy = { trde_dt: "20261201", trde_no: "000000001", rmrk_nm: "장내매수", exct_amt: "000000000100015", trde_amt: "000000000100000", fc_exct_amt: "0.00", fc_trde_amt: "0.00", crnc_cd: "KRW", stk_cd: "A360750", stk_nm: "ETF", trde_qty_jwa_cnt: "4" };
+test("거래내역에 조회 구분으로 입출금과 매매를 표시하고, 통화에 맞는 금액을 쓰며, 매매에만 체결일을 적는다", async () => {
+  const buy = { trde_dt: "20261201", trde_no: "000000001", cntr_dt: "20261129", rmrk_nm: "장내매수", exct_amt: "000000000100015", trde_amt: "000000000100000", fc_exct_amt: "0.00", fc_trde_amt: "0.00", crnc_cd: "KRW", stk_cd: "A360750", stk_nm: "ETF", trde_qty_jwa_cnt: "4" };
   const deposit = { ...buy, trde_no: "000000002", rmrk_nm: "이체입금", exct_amt: "000000000500000", stk_cd: "", stk_nm: "", trde_qty_jwa_cnt: "0" };
   const dollar = { ...buy, trde_no: "000000003", rmrk_nm: "매도", exct_amt: "000000000000000", trde_amt: "000000000000000", fc_exct_amt: "1,085.30", crnc_cd: "USD", stk_cd: "BAC", stk_nm: "뱅크오브아메리카", trde_qty_jwa_cnt: "20" };
   const exchange = { ...deposit, trde_no: "000000004", rmrk_nm: "환전" };
@@ -153,12 +153,12 @@ test("거래내역에 조회 구분으로 입출금과 매매를 표시하고, �
   const rows = await (await connect(KEYS, options)).getTransactions("general", "2026-12-01", "2026-12-26");
 
   assert.deepEqual(
-    rows.map((row) => [row.date, row.flow, row.symbol, row.currency, row.quantity && String(row.quantity), String(row.amount)]),
+    rows.map((row) => [row.date, row.tradedOn, row.flow, row.symbol, row.currency, row.quantity && String(row.quantity), String(row.amount)]),
     [
-      ["2026-12-01", "buy", "360750", "KRW", "4", "100015"],
-      ["2026-12-01", "in", "", "KRW", null, "500000"],
-      ["2026-12-01", "sell", "BAC", "USD", "20", "1085.30"],
-      ["2026-12-01", "other", "", "KRW", null, "500000"],
+      ["2026-12-01", "2026-11-29", "buy", "360750", "KRW", "4", "100015"],
+      ["2026-12-01", null, "in", "", "KRW", null, "500000"],
+      ["2026-12-01", "2026-11-29", "sell", "BAC", "USD", "20", "1085.30"],
+      ["2026-12-01", null, "other", "", "KRW", null, "500000"],
     ],
   );
 });

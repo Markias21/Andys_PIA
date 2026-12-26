@@ -16,9 +16,9 @@ const RATIO_SCALE = 2;
 
 /**
  * @param {{accounts: object[], holdings: object[], investments: object[], classes: object[],
- *          history: [string, number, string][],
+ *          history: [string, number, string, boolean][],
  *          cashFlows: [string, number, string, string, string, string][] | null}} rows
- *        DB 행. 숫자 컬럼은 십진 문자열이다. history 는 [날짜, 계좌 id, 평가액] 이며 날짜순이다.
+ *        DB 행. 숫자 컬럼은 십진 문자열이다. history 는 [날짜, 계좌 id, 평가액, 추정 여부] 이며 날짜순이다.
  *        cashFlows 는 [날짜, 계좌 id, 구분, 적요, 통화, 금액] 이고, 읽지 못했으면 null 이다.
  * @param {Map<string, import("./decimal.js").Dec>} rates 통화 1단위당 원화
  */
@@ -59,7 +59,7 @@ function toAccount(row, holdings, { history, cashFlows }) {
     cash: isUnknown ? null : totalOf(own.filter(isCash)),
     history: history
       .filter(([, accountId]) => accountId === row.id)
-      .map(([date, , value]) => ({ date, value: dec(value) })),
+      .map(([date, , value, isEstimate]) => ({ date, value: dec(value), isEstimate })),
     transactionsThrough: row.transactions_through ?? null,
     cashFlows:
       cashFlows &&
@@ -187,18 +187,19 @@ function cashStatus(holdings, total, limit) {
 
 /**
  * 계좌들의 날짜별 합계. 어떤 날의 기록이 없는 계좌는 그 전의 마지막 값으로 채운다.
- * 처음 기록하기 전의 계좌는 알 수 없으므로 더하지 않는다.
- * @returns {{date: string, value: import("./decimal.js").Dec}[]}
+ * 처음 기록하기 전의 계좌는 알 수 없으므로 더하지 않는다. 추정값이 하나라도 들어간 합계는 추정이다.
+ * @returns {{date: string, value: import("./decimal.js").Dec, isEstimate: boolean}[]}
  */
 export function totalHistory(accounts) {
   const dates = [...new Set(accounts.flatMap(({ history }) => history.map(({ date }) => date)))].sort();
   const latest = new Map();
-  const byDate = accounts.map(({ history }) => new Map(history.map(({ date, value }) => [date, value])));
+  const byDate = accounts.map(({ history }) => new Map(history.map((point) => [point.date, point])));
   return dates.map((date) => {
     byDate.forEach((values, index) => {
       if (values.has(date)) latest.set(index, values.get(date));
     });
-    return { date, value: sum([...latest.values()]) };
+    const points = [...latest.values()];
+    return { date, value: sum(points.map(({ value }) => value)), isEstimate: points.some(({ isEstimate }) => isEstimate) };
   });
 }
 

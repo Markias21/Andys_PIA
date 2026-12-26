@@ -7,21 +7,25 @@
 import { BASE_CURRENCY, labelOf } from "../public/core/currency.js";
 import { ZERO, compare, dec, isZero } from "../public/core/decimal.js";
 import { staleSymbols } from "../public/core/snapshot.js";
+import { confirmPast } from "./confirm.js";
+import { addDays, koreanDate } from "./dates.js";
+import { balanceOf } from "./reconstruct.js";
+import { isSameSymbol } from "./symbols.js";
 
 const NAME_LENGTH = 40; // DB 의 종목 이름 길이 제한
-const EXCHANGE_SUFFIX = /\.[A-Z]$/; // 시세 함수는 나스닥 종목에 거래소 표시를 붙인다 (AAPL.O)
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 const FIRST_HISTORY_DAYS = 365; // 처음 연결했을 때 받을 거래내역
 const OVERLAP_DAYS = 7; // 결제되면서 바뀔 수 있는 최근 거래는 다시 받는다.
 const REQUEST_DAYS = 90; // 한 번에 묻는 기간
 
 /**
- * 계좌를 차례로 동기화하고 오늘의 평가액을 남긴다. 한 계좌가 실패해도 나머지는 계속한다.
+ * 계좌를 차례로 동기화하고 오늘의 평가액을 남긴 뒤, 꺼져 있던 날의 평가액을 확정한다.
+ * 한 계좌가 실패해도 나머지는 계속한다.
  * @param {{appKey: string, secretKey: string, tail: string}[]} keys 계좌마다 하나
- * @returns {Promise<{results: {name: string, error: string | null}[], isRecorded: boolean}>}
+ * @returns {Promise<{results: {name: string, error: string | null}[], isRecorded: boolean,
+ *                    confirmedDays: number | null}>} confirmedDays 는 확정하다가 실패했으면 null
  */
 export async function syncAll(keys, { broker, connect, store, now = new Date() }) {
+  const today = koreanDate(now);
   const { accounts } = await store.loadSnapshot();
   const results = [];
   for (const key of keys) {
@@ -31,14 +35,16 @@ export async function syncAll(keys, { broker, connect, store, now = new Date() }
       continue;
     }
     try {
-      await syncAccount(key, account, { connect, store, today: koreanDate(now) });
+      await syncAccount(key, account, { connect, store, today });
       results.push({ name: account.name, error: null });
     } catch (failure) {
       await store.reportSyncError(account.id, failure.message);
       results.push({ name: account.name, error: failure.message });
     }
   }
-  return { results, isRecorded: await recordToday(store, now) };
+  const { isRecorded, accounts: recorded } = await recordToday(store, today);
+  const confirmedDays = await confirmPast(recorded, { store, today }).catch(() => null);
+  return { results, isRecorded, confirmedDays };
 }
 
 async function syncAccount({ tail, ...keys }, account, { connect, store, today }) {
@@ -73,11 +79,6 @@ async function syncTransactions(session, account, store, today) {
   } catch (failure) {
     throw new Error(`잔고는 반영했지만 거래내역을 가져오지 못했습니다. ${failure.message}`);
   }
-}
-
-/** @param {string} date "2026-12-26" */
-function addDays(date, days) {
-  return new Date(Date.parse(date) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
 /**
@@ -133,10 +134,6 @@ export function planSync(holdings, balance) {
   return { updates, inserts };
 }
 
-function isSameSymbol(saved, symbol) {
-  return saved === symbol || saved.replace(EXCHANGE_SUFFIX, "") === symbol;
-}
-
 function assertUsable(items, cash, currency) {
   if (compare(cash, ZERO) < 0) {
     throw new Error(`${currency} 예수금이 마이너스라 반영하지 않았습니다. 미수나 환전 대기를 확인해 주세요.`);
@@ -163,13 +160,29 @@ async function withQuoteSymbols({ updates, inserts }, store) {
 /**
  * 직접 입력한 계좌까지 포함해 오늘의 평가액을 남긴다. 환율을 모르는 자산이 있으면 그날의 합계가 틀리므로
  * 남기지 않는다. 아직 한 번도 읽지 못한 계좌만 빼고 남기며, 추이는 처음 읽은 날부터 그 계좌를 더한다.
+ * 오늘 잔고를 읽지 못한 계좌는 예전 수량으로 계산한 것이므로 추정값으로 남긴다.
+ * @returns {Promise<{isRecorded: boolean, accounts: object[]}>} 오늘의 기록까지 더한 계좌
  */
-async function recordToday(store, now) {
+async function recordToday(store, today) {
   const { accounts, missingCurrencies } = await refreshed(store);
-  if (missingCurrencies.length > 0) return false;
+  if (missingCurrencies.length > 0) return { isRecorded: false, accounts };
   const known = accounts.filter(({ total }) => total !== null);
-  if (known.length > 0) await store.recordDaily(koreanDate(now), known);
-  return true;
+  const rows = known.map((account) => toDailyRow(account, today));
+  if (rows.length > 0) await store.recordDaily(rows);
+  return {
+    isRecorded: true,
+    accounts: known.map((account, index) => ({
+      ...account,
+      history: [...account.history.filter(({ date }) => date < today), rows[index]],
+    })),
+  };
+}
+
+function toDailyRow({ id, tail, syncedAt, total, holdings }, date) {
+  const isLinked = tail !== null;
+  const isEstimate = isLinked && (syncedAt === null || koreanDate(new Date(syncedAt)) !== date);
+  // 직접 입력한 계좌는 대조할 거래내역이 없으므로 잔고를 남기지 않는다.
+  return { accountId: id, date, value: total, isEstimate, balance: isLinked && !isEstimate ? balanceOf(holdings) : null };
 }
 
 /** 시세를 갱신하지 못해도 저장된 가격으로 계산한다. 앱의 화면도 같은 값을 보여준다. */
@@ -179,9 +192,4 @@ async function refreshed(store) {
   if (symbols.length === 0) return snapshot;
   await store.refreshPrices(symbols).catch(() => {});
   return store.loadSnapshot();
-}
-
-/** "2026-12-26" */
-function koreanDate(now) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(now);
 }

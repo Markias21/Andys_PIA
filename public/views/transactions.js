@@ -47,7 +47,7 @@ export function transactionsView(account, { onLoad }) {
       text:
         account.transactionsThrough === null
           ? "PC 실행기가 아직 거래내역을 가져오지 않았습니다."
-          : `${account.transactionsThrough}까지 가져왔습니다. 금액은 수수료와 세금을 반영한 정산금액입니다.`,
+          : `${account.transactionsThrough}까지 가져왔습니다. 매매의 날짜는 결제일이고, 금액은 수수료와 세금을 반영한 정산금액입니다.`,
     }),
     card("최근 거래부터", list, status, more),
   );

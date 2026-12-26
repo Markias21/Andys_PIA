@@ -907,6 +907,9 @@ select {
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
 }
+.line-chart__line--estimate {
+  stroke-dasharray: 1 5;
+}
 .line-chart__area {
   fill: var(--series-1);
   opacity: 0.1;

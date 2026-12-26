@@ -8,10 +8,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  chartUrl,
+  goldPageUrl,
+  isDate,
+  parseChart,
+  parsePage,
   parseQuote,
   parseRate,
   parseSearch,
   quoteUrl,
+  ratePageUrl,
   rateUrl,
   searchUrl,
 } from "../supabase/functions/pia-quotes/naver.js";
@@ -125,4 +131,27 @@ test("금현물은 원자재 주소로 가고 1g 가격을 원화로 읽는다",
   assert.equal(quote.name, "국내 금");
   assert.equal(quote.price, "157540");
   assert.equal(quote.currency, "KRW");
+});
+
+test("지난 종가는 국내와 해외를 가려 기간으로 묻고 날짜를 앱의 형식으로 바꾼다", () => {
+  assert.equal(
+    chartUrl("360750", "2026-12-15", "2026-12-26"),
+    "https://api.stock.naver.com/chart/domestic/item/360750/day?startDateTime=202612150000&endDateTime=202612262359",
+  );
+  assert.match(chartUrl("AAPL.O", "2026-12-15", "2026-12-26"), /\/chart\/foreign\/item\/AAPL\.O\/day/);
+  const days = parseChart([{ localDate: "20261215", closePrice: 23460.0 }, { localDate: "20261216", closePrice: 327.68 }]);
+  assert.deepEqual(days, [["2026-12-15", "23460"], ["2026-12-16", "327.68"]]);
+  assert.throws(() => parseChart({ code: "StockConflict" }), /찾을 수 없습니다/);
+});
+
+test("금과 환율의 지난 값은 한 쪽씩 읽고, 숫자가 아니면 오류를 낸다", () => {
+  assert.match(goldPageUrl("M04020000", 2), /metals\/M04020000\/prices\?page=2&pageSize=60$/);
+  assert.match(ratePageUrl("USD", 1), /exchange\/FX_USDKRW\/prices\?page=1&pageSize=60$/);
+  const rows = [
+    { localTradedAt: "2026-12-24T00:00:00+09:00", closePrice: "157,540" },
+    { localTradedAt: "2026-12-23", closePrice: "1,338.50" },
+  ];
+  assert.deepEqual(parsePage(rows), [["2026-12-24", "157540"], ["2026-12-23", "1338.50"]]);
+  assert.throws(() => parsePage([{ localTradedAt: "2026-12-24", closePrice: "-" }]), /숫자가 아닌/);
+  assert.ok(isDate("2026-12-26") && !isDate("20261226") && !isDate(null));
 });

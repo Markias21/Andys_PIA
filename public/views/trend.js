@@ -1,4 +1,4 @@
-/** 홈의 자산 추이. PC 실행기가 하루에 하나씩 남긴 평가액을 보여준다. */
+/** 홈의 자산 추이. PC 실행기와 서버가 하루에 하나씩 남긴 평가액을 보여준다. */
 
 import { lineChart } from "../chart.js";
 import { dec, compare, divide, multiply, subtract, ZERO } from "../core/decimal.js";
@@ -14,6 +14,9 @@ const PERIODS = [
   { label: "전체", days: Infinity },
 ];
 const ALL_ACCOUNTS = "all";
+const ESTIMATE_HINT =
+  "점선은 PC 실행기가 꺼져 있어 마지막으로 읽은 잔고로 계산한 추정값입니다. 실행기를 다시 켜면 거래내역과 대조해 확정합니다. " +
+  "그동안 매매했다면 결제가 끝난 뒤에 확정되고, 잔고와 맞지 않는 날은 추정으로 남습니다.";
 const UNKNOWN_PROFIT = {
   pending: "거래내역을 아직 다 가져오지 못해 수익을 계산하지 않았습니다.",
   foreign: "외화로 입금하거나 출금한 기록이 있어 수익을 계산하지 않았습니다.",
@@ -52,7 +55,8 @@ export function trendCard(accounts) {
       ),
     );
     const selected = recorded.filter(({ id }) => target.value === ALL_ACCOUNTS || String(id) === target.value);
-    body.replaceChildren(...trendBody(within(totalHistory(selected), period.days), selected));
+    // 해당하지 않는 항목은 null 이다. 그대로 넘기면 "null" 이라는 글자가 된다.
+    body.replaceChildren(...trendBody(within(totalHistory(selected), period.days), selected).filter(Boolean));
   }
 
   render();
@@ -76,6 +80,7 @@ function trendBody(points, accounts) {
     el("p", { class: "trend-change", text: changeText(first, last) }),
     profitLine(profitSince(accounts, points[0].date)),
     lineChart(points, { formatValue: money }),
+    points.some(({ isEstimate }) => isEstimate) ? el("p", { class: "hint", text: ESTIMATE_HINT }) : null,
     el("p", {
       class: "hint",
       text: [
@@ -93,7 +98,9 @@ function trendBody(points, accounts) {
         "table",
         { class: "trend-table" },
         el("tr", {}, el("th", { text: "날짜" }), el("th", { text: "평가액" })),
-        points.toReversed().map(({ date, value }) => el("tr", {}, el("td", { text: date }), el("td", { text: money(value) }))),
+        points.toReversed().map(({ date, value, isEstimate }) =>
+          el("tr", {}, el("td", { text: isEstimate ? `${date} (추정)` : date }), el("td", { text: money(value) })),
+        ),
       ),
     ),
   ];

@@ -3,7 +3,7 @@
  *
  *   GET  (로그인한 사용자)   → { publicKey }  브라우저가 구독할 때 쓰는 공개 키
  *   POST (로그인한 사용자)   → { sent }       내 기기로 시험 알림을 보낸다
- *   POST (x-cron-secret)    → { sent }       모든 패시브 투자를 확인해 필요한 알림을 보낸다
+ *   POST (x-cron-secret)    → { sent }       오늘의 평가액을 남기고, 패시브 투자를 확인해 필요한 알림을 보낸다
  *
  * 예약 작업은 schema.sql 이 만든다. PC 실행기가 꺼져 있어도 저장된 잔고와 새로 받은 시세로 확인한다.
  * 예약 작업에는 로그인 토큰이 없으므로 --no-verify-jwt 로 배포하고, 누가 불렀는지는 여기서 확인한다.
@@ -13,7 +13,7 @@ import { ratePerUnit } from "../../../public/core/currency.js";
 import { buildSnapshot, symbolsOf } from "../../../public/core/snapshot.js";
 import { fetchQuotes, fetchRates } from "../pia-quotes/market.js";
 import { signedInUser } from "../pia-quotes/session.js";
-import { select, update, remove } from "./database.js";
+import { remove, rpc, select, update } from "./database.js";
 import { noticeFor } from "./notice.js";
 import { buildPush, createSigningKey, isPushEndpoint, publicKeyOf } from "./webpush.js";
 
@@ -40,7 +40,7 @@ Deno.serve(async (request) => {
     const [settings] = await select("pia_notify_settings", { select: "*" });
     if (request.headers.has("x-cron-secret")) {
       if (request.headers.get("x-cron-secret") !== settings.cron_secret) return json(401, { message: "허용되지 않은 요청입니다." });
-      return json(200, { sent: await notifyAll(settings.signing_key) });
+      return json(200, { sent: await checkAll(settings.signing_key) });
     }
 
     const user = await signedInUser(request.headers, Deno.env.get("SUPABASE_URL"));
@@ -70,12 +70,14 @@ async function prepare() {
 
 /* ── 투자 확인 ──────────────────────────────────────────────── */
 
-async function notifyAll(signingKey: object) {
+async function checkAll(signingKey: object) {
+  const accounts = await select("pia_accounts", { select: "*" });
   const devices = await select("pia_push_subscriptions", { select: "*" });
   let sent = 0;
-  for (const userId of new Set(devices.map((device: Row) => device.user_id))) {
+  for (const userId of new Set<string>(accounts.map((account: Row) => account.user_id))) {
+    const isOwn = (row: Row) => row.user_id === userId;
     try {
-      sent += await notifyUser(userId as string, devices.filter((device: Row) => device.user_id === userId), signingKey);
+      sent += await checkUser(userId, accounts.filter(isOwn), devices.filter(isOwn), signingKey);
     } catch (failure) {
       // 한 사람의 문제로 나머지 사람의 알림까지 멈추지 않는다.
       console.error(failure);
@@ -84,17 +86,18 @@ async function notifyAll(signingKey: object) {
   return sent;
 }
 
-async function notifyUser(userId: string, devices: Row[], signingKey: object) {
-  const own = { user_id: `eq.${userId}` };
+async function checkUser(userId: string, accounts: Row[], devices: Row[], signingKey: object) {
   const investments = await select("pia_investments", {
     select: "id,name,kind,warning_pct::text,caution_pct::text,cash_limit_pct::text,notified_reason",
     kind: "eq.passive",
-    ...own,
+    user_id: `eq.${userId}`,
   });
-  if (investments.length === 0) return 0;
+  const snapshot = await loadSnapshot(accounts, investments);
+  // 추이를 남기지 못해도 알림은 보낸다.
+  await recordToday(snapshot.accounts).catch(console.error);
+  if (devices.length === 0) return 0;
 
   const lastReasons = new Map<number, any>(investments.map((row: Row) => [row.id, row.notified_reason]));
-  const snapshot = await loadSnapshot(own, investments);
   let sent = 0;
   for (const investment of snapshot.investments) {
     const notified = lastReasons.get(investment.id);
@@ -109,14 +112,28 @@ async function notifyUser(userId: string, devices: Row[], signingKey: object) {
   return sent;
 }
 
+/**
+ * PC 실행기가 꺼져 있어도 추이가 끊기지 않게 오늘의 평가액을 남긴다. 연동한 계좌는 마지막으로 읽은 잔고로
+ * 계산하므로 추정값이다. 실행기가 오늘 남긴 확정값은 바뀌지 않는다. 직접 입력한 계좌는 입력한 수량이 곧 잔고다.
+ */
+async function recordToday(accounts: Row[]) {
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
+  const rows = accounts
+    .filter(({ total }) => total !== null)
+    .map(({ id, total, tail }) => ({ account_id: id, date, value: total, is_estimate: tail !== null, balance: null }));
+  await rpc("pia_record_daily", { p_rows: rows });
+}
+
 /** 새 시세를 받아 저장하고, 앱과 같은 계산으로 현황을 만든다. */
-async function loadSnapshot(own: Row, investments: Row[]) {
-  const accounts = await select("pia_accounts", { select: "*", ...own });
-  const classes = await select("pia_asset_classes", {
-    select: "id,investment_id,name,target_ratio::text",
-    investment_id: `in.(${investments.map(({ id }) => id)})`,
-    order: "position,id",
-  });
+async function loadSnapshot(accounts: Row[], investments: Row[]) {
+  const classes =
+    investments.length === 0
+      ? []
+      : await select("pia_asset_classes", {
+          select: "id,investment_id,name,target_ratio::text",
+          investment_id: `in.(${investments.map(({ id }) => id)})`,
+          order: "position,id",
+        });
   const accountIds = `in.(${accounts.map(({ id }: Row) => id)})`;
   const loadHoldings = () =>
     select("pia_holdings", {

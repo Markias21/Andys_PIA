@@ -157,7 +157,8 @@ const LINE_PADDING = 12; // 최고점과 최저점이 테두리에 붙지 않게
 /**
  * 날짜별 값 하나를 선으로 그린다. 값의 변화를 보는 그림이라 세로축은 0 에서 시작하지 않는다.
  * 점과 글자는 그림이 늘어나도 찌그러지지 않도록 SVG 밖에 둔다.
- * @param {{date: string, value: object}[]} points 날짜순, 두 개 이상
+ * 추정값에 닿는 구간은 점선으로 그린다.
+ * @param {{date: string, value: object, isEstimate: boolean}[]} points 날짜순, 두 개 이상
  */
 export function lineChart(points, { formatValue }) {
   const times = points.map(({ date }) => Date.parse(date));
@@ -178,7 +179,12 @@ export function lineChart(points, { formatValue }) {
   });
   svg.append(
     element("path", { class: "line-chart__area", d: `M0,${LINE_HEIGHT} L${line} L${LINE_WIDTH},${LINE_HEIGHT} Z` }),
-    element("path", { class: "line-chart__line", d: `M${line}` }),
+    ...lineRuns(spots).map((run) =>
+      element("path", {
+        class: `line-chart__line${run.isEstimate ? " line-chart__line--estimate" : ""}`,
+        d: `M${run.spots.map((spot) => `${spot.x},${spot.y}`).join(" L")}`,
+      }),
+    ),
   );
 
   const plot = document.createElement("div");
@@ -206,7 +212,7 @@ export function lineChart(points, { formatValue }) {
     for (const node of [dot, tooltip]) node.style.top = `${spot.y}%`;
     // 양 끝에서 설명이 화면 밖으로 나가지 않게 점의 안쪽으로 붙인다.
     tooltip.style.transform = `translate(${-spot.x}%, -130%)`;
-    tooltip.textContent = `${spot.date} · ${formatValue(spot.value)}`;
+    tooltip.textContent = `${spot.date} · ${formatValue(spot.value)}${spot.isEstimate ? " (추정)" : ""}`;
     cursor.hidden = !isActive;
     tooltip.hidden = !isActive;
   };
@@ -242,6 +248,18 @@ export function lineChart(points, { formatValue }) {
   chart.className = "line-chart";
   chart.append(plot, axis);
   return chart;
+}
+
+/** 실선과 점선이 바뀌는 곳에서 선을 나눈다. */
+function lineRuns(spots) {
+  const runs = [];
+  spots.slice(1).forEach((spot, index) => {
+    const previous = spots[index];
+    const isEstimate = previous.isEstimate || spot.isEstimate;
+    if (runs.at(-1)?.isEstimate === isEstimate) runs.at(-1).spots.push(spot);
+    else runs.push({ isEstimate, spots: [previous, spot] });
+  });
+  return runs;
 }
 
 /** 도넛 옆에 붙는 범례. 색만으로 구분하지 않도록 항상 함께 그린다. */

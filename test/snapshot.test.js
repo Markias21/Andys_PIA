@@ -242,22 +242,22 @@ test("현금은 단가가 1 이고, 종목은 현재가를 반드시 넣어야 �
   assert.throws(() => normalizeHolding({ ...stock, quantity: "-1" }), /수량/);
 });
 
-test("추이는 기록이 빠진 날을 그 계좌의 마지막 값으로 채우고, 기록하기 전의 계좌는 더하지 않는다", () => {
+test("추이는 기록이 빠진 날을 그 계좌의 마지막 값으로 채우고, 기록하기 전의 계좌는 더하지 않으며, 추정값이 든 합계를 구분한다", () => {
   const { accounts } = buildSnapshot(
     {
       ...rows([]),
       history: [
-        ["2026-12-26", 1, "100"],
-        ["2026-12-27", 1, "110"],
-        ["2026-12-27", 2, "50"],
-        ["2026-12-28", 2, "60"],
+        ["2026-12-26", 1, "100", false],
+        ["2026-12-27", 1, "110", false],
+        ["2026-12-27", 2, "50", true],
+        ["2026-12-28", 2, "60", false],
       ],
     },
     RATES,
   );
   assert.deepEqual(
-    totalHistory(accounts).map(({ date, value }) => [date, value.toString()]),
-    [["2026-12-26", "100"], ["2026-12-27", "160"], ["2026-12-28", "170"]],
+    totalHistory(accounts).map(({ date, value, isEstimate }) => [date, value.toString(), isEstimate]),
+    [["2026-12-26", "100", false], ["2026-12-27", "160", true], ["2026-12-28", "170", false]],
   );
 });
 

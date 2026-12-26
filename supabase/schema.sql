@@ -126,13 +126,18 @@ create table if not exists public.pia_daily_snapshots (
     value      numeric not null check (value >= 0),
     primary key (account_id, date)
 );
+-- is_estimate: PC 실행기가 잔고를 읽지 못해 마지막 잔고로 계산한 값. 거래내역과 대조하면 확정값으로 바뀐다.
+-- balance: 확정한 날의 잔고 [[통화, 종목 코드, 수량], …]. 현금은 종목 코드가 비어 있다. 다음 대조의 기준이 된다.
+alter table public.pia_daily_snapshots
+    add column if not exists is_estimate boolean not null default false,
+    add column if not exists balance jsonb;
 
 -- 증권사에서 받은 거래내역. flow 는 증권사의 조회 구분이고 remark 는 적요 원문이다.
 -- 배당인지 입금인지 같은 분류는 앱이 적요로 판단한다. 기준을 고쳐도 다시 받지 않기 위해서다.
 create table if not exists public.pia_transactions (
     id         bigint generated always as identity primary key,
     account_id bigint  not null references public.pia_accounts (id) on delete cascade,
-    date       date    not null,
+    date       date    not null, -- 결제일
     number     text    not null, -- 그날의 거래번호
     flow       text    not null check (flow in ('buy', 'sell', 'in', 'out', 'other')),
     remark     text    not null,
@@ -142,6 +147,8 @@ create table if not exists public.pia_transactions (
     quantity   numeric,
     amount     numeric not null check (amount >= 0)
 );
+-- 매매가 체결된 날. 매매가 아니면 비어 있다.
+alter table public.pia_transactions add column if not exists traded_on date;
 create index if not exists idx_pia_transactions_account_date on public.pia_transactions (account_id, date);
 
 -- ── 휴대폰 알림 ────────────────────────────────────────────────
@@ -163,7 +170,7 @@ alter table public.pia_investments
 
 -- 알림 함수(pia-notify)만 쓰는 값 한 줄. 사용자에게는 권한을 주지 않는다.
 -- cron_secret 은 예약 작업이 보낸 요청인지 확인하는 값이다.
--- function_url 과 signing_key(알림 서명 키)는 사용자가 알림을 처음 켤 때 알림 함수가 채운다.
+-- function_url 과 signing_key(알림 서명 키)는 실행기를 켜거나 알림을 처음 켤 때 알림 함수가 채운다.
 create table if not exists public.pia_notify_settings (
     only_row     boolean primary key default true check (only_row),
     cron_secret  text    not null default gen_random_uuid()::text || gen_random_uuid()::text,
@@ -404,8 +411,8 @@ begin
 
     delete from public.pia_transactions where account_id = p_account_id and date between p_from and p_to;
     insert into public.pia_transactions
-        (account_id, date, number, flow, remark, name, symbol, currency, quantity, amount)
-    select p_account_id, (r ->> 'date')::date, r ->> 'number', r ->> 'flow', r ->> 'remark', r ->> 'name',
+        (account_id, date, traded_on, number, flow, remark, name, symbol, currency, quantity, amount)
+    select p_account_id, (r ->> 'date')::date, (r ->> 'traded_on')::date, r ->> 'number', r ->> 'flow', r ->> 'remark', r ->> 'name',
            r ->> 'symbol', r ->> 'currency', (r ->> 'quantity')::numeric, (r ->> 'amount')::numeric
     from jsonb_array_elements(p_rows) r;
 end;
@@ -425,7 +432,23 @@ as $$
     where flow in ('in', 'out');
 $$;
 
--- 자산 추이. [["2026-12-26", 계좌 id, "1000000"], …] 를 날짜순으로 준다.
+-- 날짜별 평가액을 남긴다. 실행기와 알림 함수가 함께 쓴다. 이미 확정된 날은 추정값으로 바꾸지 않는다.
+create or replace function public.pia_record_daily(p_rows jsonb)
+returns void
+language sql
+security invoker
+set search_path = ''
+as $$
+    insert into public.pia_daily_snapshots as saved (account_id, date, value, is_estimate, balance)
+    select (r ->> 'account_id')::bigint, (r ->> 'date')::date, (r ->> 'value')::numeric,
+           (r ->> 'is_estimate')::boolean, nullif(r -> 'balance', 'null'::jsonb)
+    from jsonb_array_elements(p_rows) r
+    on conflict (account_id, date) do update
+        set value = excluded.value, is_estimate = excluded.is_estimate, balance = excluded.balance
+        where saved.is_estimate or not excluded.is_estimate;
+$$;
+
+-- 자산 추이. [["2026-12-26", 계좌 id, "1000000", 추정 여부], …] 를 날짜순으로 준다.
 -- 행으로 돌려주면 PostgREST 의 한 번에 1000행 제한에 걸려 최근 기록이 잘린다.
 create or replace function public.pia_daily_history()
 returns jsonb
@@ -434,7 +457,7 @@ stable
 security invoker
 set search_path = ''
 as $$
-    select coalesce(jsonb_agg(jsonb_build_array(date, account_id, value::text) order by date, account_id), '[]')
+    select coalesce(jsonb_agg(jsonb_build_array(date, account_id, value::text, is_estimate) order by date, account_id), '[]')
     from public.pia_daily_snapshots;
 $$;
 
@@ -447,6 +470,7 @@ revoke all
     from anon;
 revoke all on public.pia_notify_settings from anon, authenticated;
 revoke execute on function public.pia_apply_sync(bigint, jsonb, jsonb) from public, anon;
+revoke execute on function public.pia_record_daily(jsonb) from public, anon;
 revoke execute on function public.pia_daily_history() from public, anon;
 revoke execute on function public.pia_apply_transactions(bigint, date, date, jsonb) from public, anon;
 revoke execute on function public.pia_cash_flows() from public, anon;
@@ -460,6 +484,7 @@ grant select, insert, update, delete
        public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions
     to authenticated;
 grant execute on function public.pia_apply_sync(bigint, jsonb, jsonb) to authenticated;
+grant execute on function public.pia_record_daily(jsonb) to authenticated, service_role;
 grant execute on function public.pia_daily_history() to authenticated;
 grant execute on function public.pia_apply_transactions(bigint, date, date, jsonb) to authenticated;
 grant execute on function public.pia_cash_flows() to authenticated;
@@ -473,12 +498,13 @@ grant select on public.pia_accounts, public.pia_investments, public.pia_asset_cl
     to service_role;
 grant update (price, price_updated_at) on public.pia_holdings to service_role;
 grant update (notified_reason) on public.pia_investments to service_role;
+grant select, insert, update on public.pia_daily_snapshots to service_role;
 grant select, delete on public.pia_push_subscriptions to service_role;
 grant select, update on public.pia_notify_settings to service_role;
 
 -- ── 예약 작업 ─────────────────────────────────────────────────
 -- 매일 한국 시간 10시와 22시에 알림 함수를 부른다. PC 가 꺼져 있어도 동작한다.
--- 아무도 알림을 켠 적이 없으면 function_url 이 비어 있어 아무 일도 하지 않는다.
+-- 실행기나 알림을 켠 적이 없으면 function_url 이 비어 있어 아무 일도 하지 않는다.
 
 create extension if not exists pg_cron with schema pg_catalog;
 create extension if not exists pg_net with schema extensions;

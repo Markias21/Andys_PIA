@@ -23,6 +23,9 @@ export function kindOf({ flow, remark }) {
  * since 이후 계좌에 넣은 돈을 뺀 실제 수익. 계좌마다 기간 안의 첫 기록을 기준으로 삼으므로,
  * 중간에 추가한 계좌의 원래 자산은 수익으로 세지 않는다. 배당과 이자는 수익에, 세금과 수수료는 손실에 들어간다.
  *
+ * 추정값은 마지막으로 읽은 잔고로 계산한 것이라 그 뒤의 입출금이 들어 있지 않다. 그래서 시작은 확정값을 쓰고,
+ * 거래내역은 마지막 확정값까지만 있으면 된다.
+ *
  * 거래내역이 없는 직접 입력 계좌는 뺀다. 계산할 계좌가 없으면 null.
  * @param {object[]} accounts 자산 현황(snapshot)의 계좌
  * @param {string} since "2026-12-26"
@@ -38,8 +41,10 @@ export function profitSince(accounts, since) {
 
   let [netDeposit, profit] = [ZERO, ZERO];
   for (const { points, cashFlows, transactionsThrough } of parts) {
-    const [first, last] = [points[0], points.at(-1)];
-    if (cashFlows === null || transactionsThrough === null || transactionsThrough < last.date) {
+    const confirmed = points.filter(({ isEstimate }) => !isEstimate);
+    const [first, last] = [confirmed[0] ?? points[0], points.at(-1)];
+    const isPending = confirmed.length > 0 && transactionsThrough < confirmed.at(-1).date;
+    if (cashFlows === null || transactionsThrough === null || isPending) {
       return { unknownReason: "pending" };
     }
     const own = cashFlows

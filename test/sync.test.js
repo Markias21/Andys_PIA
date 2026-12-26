@@ -104,7 +104,7 @@ function fakeStore({ accounts = ACCOUNTS, holdings = [], rates = [["KRW", dec("1
     applySync: async (id, plan) => log.applied.push([id, plain(plan)]),
     applyTransactions: async (id, from, to, list) => log.transactions.push([id, from, to, list.length]),
     reportSyncError: async (id, message) => log.errors.push([id, message]),
-    recordDaily: async (date, list) => log.daily.push([date, list.map(({ id, total }) => [id, String(total)])]),
+    recordDaily: async (list) => log.daily.push(...list.map((row) => ({ ...row, value: String(row.value) }))),
     linkAccount: async (id, tail) => log.linked.push([id, tail]),
     createAccount: async (account) => log.created.push(account),
   };
@@ -166,7 +166,11 @@ test("계좌마다 종류에 맞게 읽고, 한 계좌가 실패해도 나머지
   assert.deepEqual(store.log.errors, [[2, "점검 중"]]);
   assert.equal(broker.openCount(), 0, "실패해도 토큰을 폐기해야 한다");
   assert.equal(isRecorded, true);
-  assert.deepEqual(store.log.daily, [["2026-12-27", [[4, "500"]]]], "한 번도 읽지 못한 계좌를 0원으로 남기지 않는다");
+  assert.deepEqual(
+    store.log.daily,
+    [{ accountId: 4, date: "2026-12-27", value: "500", isEstimate: false, balance: null }],
+    "한 번도 읽지 못한 계좌를 0원으로 남기지 않는다",
+  );
 });
 
 test("키가 다른 계좌의 것이면 아무것도 덮어쓰지 않는다", async () => {
@@ -175,6 +179,26 @@ test("키가 다른 계좌의 것이면 아무것도 덮어쓰지 않는다", as
   const { results } = await syncAll([key("1111")], { broker: "kiwoom", connect: broker.connect, store, now: NOW });
   assert.match(results[0].error, /실제 계좌가 다릅니다/);
   assert.deepEqual(store.log.applied, []);
+});
+
+test("오늘 잔고를 읽은 계좌는 대조할 잔고와 함께 확정값으로, 읽지 못한 계좌는 추정값으로 남긴다", async () => {
+  const holding = (id, account_id) => ({
+    id, account_id, asset_class_id: null, is_buy_target: true, kind: "security", name: "ETF", symbol: "360750",
+    currency: "KRW", quantity: "2.0", price: "100", price_updated_at: NOW.toISOString(),
+  });
+  const store = fakeStore({
+    accounts: [
+      { ...ACCOUNTS[0], synced_at: "2026-12-26T15:30:00Z" }, // 한국 시간으로 27일
+      { ...ACCOUNTS[1], synced_at: "2026-12-26T14:30:00Z" }, // 한국 시간으로 26일
+    ],
+    holdings: [holding(1, 1), holding(2, 2)],
+  });
+  const { confirmedDays } = await syncAll([], { broker: "kiwoom", connect: null, store, now: NOW });
+  assert.deepEqual(store.log.daily.map(({ accountId, isEstimate, balance }) => [accountId, isEstimate, balance]), [
+    [1, false, [["KRW", "360750", "2"]]],
+    [2, true, null],
+  ]);
+  assert.equal(confirmedDays, 0);
 });
 
 test("환율을 모르면 그날의 추이를 남기지 않는다", async () => {

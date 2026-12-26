@@ -53,3 +53,30 @@ export async function fetchRates(currencies) {
   }
   return rates;
 }
+
+/**
+ * 종목별 지난 종가. 날짜는 "2026-12-26" 형식이고 양 끝을 포함한다. 장이 열리지 않은 날은 없다.
+ * @returns {Promise<Map<string, [string, import("./core/decimal.js").Dec][]>>} 종목 코드 → [날짜, 종가], 날짜순
+ */
+export async function fetchCloses(symbols, from, to) {
+  if (symbols.length === 0) return new Map();
+  const payload = await callQuotes({ closes: symbols.join(","), from, to });
+  return new Map(
+    (payload?.closes ?? []).map(({ symbol, days }) => [symbol, days.map(([date, price]) => [date, dec(price)])]),
+  );
+}
+
+/**
+ * 통화별 지난 환율. 통화 1단위당 원화다.
+ * @returns {Promise<Map<string, [string, import("./core/decimal.js").Dec][]>>} 통화 → [날짜, 환율], 날짜순
+ */
+export async function fetchPastRates(currencies, from, to) {
+  if (currencies.length === 0) return new Map();
+  const payload = await callQuotes({ past_rates: currencies.join(","), from, to });
+  return new Map(
+    (payload?.rates ?? []).map(({ currency, unit, days }) => [
+      currency,
+      days.map(([date, price]) => [date, ratePerUnit({ price, unit })]),
+    ]),
+  );
+}

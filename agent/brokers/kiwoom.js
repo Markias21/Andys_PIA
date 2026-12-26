@@ -170,6 +170,7 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
     /**
      * 기간 안의 거래내역. 응답만으로는 입금과 출금을 확실히 가릴 수 없어, 구분마다 따로 물어 표시를 붙인다.
      * 어느 구분에도 없는 거래(환전, 입출고 등)는 other 다.
+     * date 는 결제일이고, tradedOn 은 매매가 체결된 날이다.
      * @param {string} kind 계좌 종류
      * @param {string} from "2026-01-01" 형식. to 도 같다.
      */
@@ -192,10 +193,13 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
         const [settled, traded] =
           currency === "KRW" ? [row.exct_amt, row[fields.amount]] : [row.fc_exct_amt, row.fc_trde_amt];
         const quantity = optionalNumber(row[fields.quantity]);
+        const flow = flows.get(keyOf(row)) ?? "other";
+        const isTrade = flow === "buy" || flow === "sell";
         return {
           date: dashedDate(row[fields.date]),
           number: String(row[fields.number]).trim(),
-          flow: flows.get(keyOf(row)) ?? "other",
+          tradedOn: isTrade && row.cntr_dt?.trim() ? dashedDate(row.cntr_dt.trim()) : null,
+          flow,
           remark: String(row.rmrk_nm).trim(),
           name: String(row.stk_nm ?? "").trim(),
           symbol: codeOf(row.stk_cd ?? ""),

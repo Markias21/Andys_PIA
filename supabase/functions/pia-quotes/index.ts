@@ -13,10 +13,12 @@
  *   GET ?search=삼성전자        → { items: [{symbol, name, market, nation}] }
  *   GET ?symbols=005930,AAPL.O  → { quotes: [{symbol, name, price, currency, ...}] }
  *   GET ?rates=USD,JPY          → { rates: [{currency, price, unit, quoted_at}] }
+ *   GET ?closes=005930&from=2026-12-01&to=2026-12-26  → { closes: [{symbol, days: [[날짜, 종가]]}] }
+ *   GET ?past_rates=USD&from=…&to=…                   → { rates: [{currency, unit, days: [[날짜, 환율]]}] }
  */
 
-import { fetchQuotes, fetchRates, searchAssets } from "./market.js";
-import { isCurrency, isSymbol } from "./naver.js";
+import { fetchCloses, fetchPastRates, fetchQuotes, fetchRates, searchAssets } from "./market.js";
+import { isCurrency, isDate, isSymbol } from "./naver.js";
 import { signedInUser } from "./session.js";
 
 // 브라우저는 앱이 올라간 오리진에서 오지만 그 주소는 배포처마다 다르다.
@@ -48,7 +50,16 @@ Deno.serve(async (request) => {
     const currencies = list(params.get("rates"), isCurrency);
     if (currencies.length > 0) return ok({ rates: await fetchRates(currencies) });
 
-    return fail(400, "search, symbols, rates 중 하나가 필요합니다.");
+    const [from, to] = [params.get("from"), params.get("to")];
+    if (isDate(from) && isDate(to)) {
+      const pastSymbols = list(params.get("closes"), isSymbol);
+      if (pastSymbols.length > 0) return ok({ closes: await fetchCloses(pastSymbols, from, to) });
+
+      const pastCurrencies = list(params.get("past_rates"), isCurrency);
+      if (pastCurrencies.length > 0) return ok({ rates: await fetchPastRates(pastCurrencies, from, to) });
+    }
+
+    return fail(400, "search, symbols, rates 중 하나나, 기간과 함께 closes, past_rates 중 하나가 필요합니다.");
   } catch (failure) {
     return fail(502, failure instanceof Error ? failure.message : "시세를 가져오지 못했습니다.");
   }

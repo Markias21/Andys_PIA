@@ -51,6 +51,15 @@ test("기간 중에 추가한 계좌의 원래 자산은 수익이 아니고, �
   assert.equal(profitSince([manual], "2026-12-01"), null);
 });
 
+test("추정값은 마지막으로 읽은 잔고의 값이므로, 그 뒤의 거래내역이 없어도 수익을 계산한다", () => {
+  const estimate = (date, value) => ({ date, value: dec(value), isEstimate: true });
+  const history = [estimate("2026-12-01", "900"), ...points(["2026-12-05", "1000"]), estimate("2026-12-20", "1100")];
+  const flows = [flow("2026-12-03", "in", "300"), flow("2026-12-05", "in", "5")];
+  const own = account(history, flows, { transactionsThrough: "2026-12-05" });
+  assert.deepEqual(plain(profitSince([own], "2026-12-01")), { netDeposit: "0", profit: "100" });
+  assert.equal(profitSince([{ ...own, transactionsThrough: "2026-12-04" }], "2026-12-01").unknownReason, "pending");
+});
+
 test("거래내역이 모자라거나 외화로 넣은 돈이 있으면 수익을 지어내지 않는다", () => {
   const history = points(["2026-12-01", "1000"], ["2026-12-20", "1100"]);
   const reason = (item) => profitSince([item], "2026-12-01").unknownReason;

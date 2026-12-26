@@ -14,6 +14,9 @@ const GOLD_CODE = /^M\d{8}$/;
 
 const SYMBOL = /^[0-9A-Z][0-9A-Z.]{0,19}$/;
 const CURRENCY = /^[A-Z]{3}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+const PAGE_SIZE = 60; // 네이버가 한 번에 주는 가장 많은 날수
 
 // 네이버 고시 환율은 통화마다 단위가 다르다. 엔화만 100엔당 원화로 나온다.
 const QUOTE_UNITS = new Map([["JPY", "100"]]);
@@ -73,6 +76,55 @@ export function parseQuote(symbol, payload) {
   };
 }
 
+/* ── 지난 종가와 환율 ───────────────────────────────────────── */
+
+export function isGold(symbol) {
+  return GOLD_CODE.test(symbol);
+}
+
+export function isDate(value) {
+  return typeof value === "string" && DATE.test(value);
+}
+
+/** 국내와 해외 종목의 일봉. 날짜는 "2026-12-26" 형식이며 양 끝을 포함한다. */
+export function chartUrl(symbol, from, to) {
+  const place = DOMESTIC_CODE.test(symbol) ? "domestic" : "foreign";
+  const period = { startDateTime: `${compact(from)}0000`, endDateTime: `${compact(to)}2359` };
+  return `https://api.stock.naver.com/chart/${place}/item/${symbol}/day?${new URLSearchParams(period)}`;
+}
+
+/** @returns {[date: string, close: string][]} 날짜순 */
+export function parseChart(payload) {
+  if (!Array.isArray(payload)) throw new Error("지난 시세를 찾을 수 없습니다.");
+  return payload.map(({ localDate, closePrice }) => [
+    String(localDate).replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3"),
+    String(closePrice),
+  ]);
+}
+
+/** 금현물과 환율은 기간으로 물을 수 없고, 최근 날짜부터 한 쪽씩 준다. */
+export function goldPageUrl(symbol, page) {
+  return `https://api.stock.naver.com/marketindex/metals/${symbol}/prices?page=${page}&pageSize=${PAGE_SIZE}`;
+}
+
+export function ratePageUrl(currency, page) {
+  return `https://api.stock.naver.com/marketindex/exchange/FX_${currency}KRW/prices?page=${page}&pageSize=${PAGE_SIZE}`;
+}
+
+/** @returns {[date: string, close: string][]} 최근 날짜부터 */
+export function parsePage(payload) {
+  if (!Array.isArray(payload)) throw new Error("지난 시세를 찾을 수 없습니다.");
+  return payload.map(({ localTradedAt, closePrice }) => {
+    const price = decimalText(closePrice);
+    if (price === null) throw new Error("지난 시세에 숫자가 아닌 값이 있습니다.");
+    return [String(localTradedAt).slice(0, 10), price];
+  });
+}
+
+export function quoteUnit(currency) {
+  return QUOTE_UNITS.get(currency) ?? "1";
+}
+
 /* ── 환율 ───────────────────────────────────────────────────── */
 
 export function rateUrl(currency) {
@@ -93,12 +145,16 @@ export function parseRate(currency, payload) {
   return {
     currency,
     price,
-    unit: QUOTE_UNITS.get(currency) ?? "1",
+    unit: quoteUnit(currency),
     quoted_at: payload.exchangeInfo.localTradedAt ?? null,
   };
 }
 
 /* ── 공통 ───────────────────────────────────────────────────── */
+
+function compact(date) {
+  return date.replaceAll("-", "");
+}
 
 /** "257,000" → "257000". 십진수로 읽을 수 없으면 null. */
 function decimalText(value) {

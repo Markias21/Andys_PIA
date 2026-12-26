@@ -11,6 +11,7 @@ const TIMEOUT_MS = 10_000;
 export const select = (table, query) => request("GET", table, query);
 export const update = (table, query, patch) => request("PATCH", table, query, patch);
 export const remove = (table, query) => request("DELETE", table, query);
+export const rpc = (name, args) => request("POST", `rpc/${name}`, {}, args);
 
 function request(method, table, query, body) {
   const url = `${Deno.env.get("SUPABASE_URL")}/rest/v1/${table}?${new URLSearchParams(query)}`;

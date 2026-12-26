@@ -43,6 +43,9 @@ async function main() {
   if (vault.added > 0) console.log(`${vault.added}개 계좌의 키를 암호화하고 원래 파일을 지웠습니다.`);
 
   const login = await signIn(vault, store);
+  await store.prepareServer().catch(({ message }) => {
+    console.log(`실행기를 끈 동안 서버가 자산 추이를 추정하지 못할 수 있습니다. ${message}`);
+  });
   await linkAccounts(vault.accounts, { broker: BROKER, store, ask, say: console.log });
 
   console.log(`\n잔고와 거래내역을 ${SYNC_INTERVAL_MINUTES}분마다 앱에 반영합니다. 이 창을 닫으면 멈춥니다.`);
@@ -75,9 +78,11 @@ async function syncOnce(keys, login, store) {
   const say = (text) => console.log(`[${new Date().toLocaleString("ko-KR")}] ${text}`);
   try {
     await store.keepSignedIn(login);
-    const { results, isRecorded } = await syncAll(keys, { broker: BROKER, connect, store });
+    const { results, isRecorded, confirmedDays } = await syncAll(keys, { broker: BROKER, connect, store });
     for (const { name, error } of results) say(error === null ? `${name}: 반영했습니다.` : `${name}: 실패 - ${error}`);
     if (!isRecorded) say("환율을 확인하지 못해 오늘의 자산 추이는 남기지 못했습니다.");
+    if (confirmedDays === null) say("꺼져 있던 날의 자산 추이를 확정하지 못했습니다. 다음 차례에 다시 시도합니다.");
+    if (confirmedDays > 0) say(`꺼져 있던 날의 자산 추이 ${confirmedDays}건을 거래내역으로 확정했습니다.`);
   } catch (failure) {
     say(`동기화하지 못했습니다. ${failure.message}`);
   }
