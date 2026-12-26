@@ -37,7 +37,7 @@ function investmentWith(holdings, { syncedAt = RECENT, rates = RATES } = {}) {
   });
   const rows = {
     accounts: [account(1, "종합", "general"), account(2, "금현물", "gold")],
-    investments: [{ id: 7, name: "장기", kind: "passive", warning_pct: "20", caution_pct: "10" }],
+    investments: [{ id: 7, name: "장기", kind: "passive", warning_pct: "20", caution_pct: "10", cash_limit_pct: "5" }],
     classes: [
       { id: 10, investment_id: 7, name: "주식", target_ratio: "60" },
       { id: 11, investment_id: 7, name: "금", target_ratio: "40" },
@@ -63,6 +63,20 @@ test("경고가 되면 벗어난 자산군과 계좌별 주문을 한 번만 알
   );
   assert.equal(message.path, "investments/7");
   assert.deepEqual(noticeFor(split("80", "20"), "warning", NOW), { reason: "warning", message: null });
+});
+
+test("현금은 기준 이상일 때만 알리고, 기준보다 적으면 목표가 0% 여도 알리지 않는다", () => {
+  const withCash = (amount) =>
+    investmentWith([
+      holding(1, 1, 10, "60"),
+      holding(2, 2, 11, "40"),
+      holding(3, 1, null, amount, { kind: "cash", name: "원화 KRW", symbol: "", price: "1" }),
+    ]);
+
+  assert.deepEqual(noticeFor(withCash("50000"), null, NOW), { reason: null, message: null });
+  const { reason, message } = noticeFor(withCash("60000"), null, NOW);
+  assert.equal(reason, "warning");
+  assert.match(message.body, /^현금 5\.66% \(기준 5%\)\n종합: 종목 1 \d주 매수/);
 });
 
 test("주의로 내려간 것만으로는 다시 알릴 준비를 하지 않고, 정상으로 돌아오면 다시 알린다", () => {

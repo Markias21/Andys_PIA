@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { dec, multiply } from "../public/core/decimal.js";
+import { dec, multiply, sum } from "../public/core/decimal.js";
 import { buildOrderPlan } from "../public/core/orderPlan.js";
 import { buildRebalancePlan, holdingValue, totalValue } from "../public/core/rebalance.js";
 
@@ -24,7 +24,6 @@ function stock(accountId, name, quantity, price, options = {}) {
     id: ++nextId,
     accountId,
     name,
-    kind: "security",
     currency,
     quantity: dec(quantity),
     price: dec(price),
@@ -35,20 +34,21 @@ function stock(accountId, name, quantity, price, options = {}) {
 }
 
 function cash(accountId, amount, options = {}) {
-  return { ...stock(accountId, "현금", amount, "1", options), kind: "cash" };
+  return stock(accountId, "현금", amount, "1", options);
 }
 
-/** [이름, 목표 비중, 보유 자산] 목록으로 주문안을 만든다. */
-function planOf(rows) {
+/** [이름, 목표 비중, 보유 종목] 목록과 현금으로 주문안을 만든다. */
+function planOf(rows, cashHoldings = []) {
   const positions = rows.map(([name, targetRatio, holdings]) => ({
     name,
     targetRatio,
     holdings,
     currentValue: totalValue(holdings.map((item) => ({ currentValue: item.value }))),
   }));
-  const rebalance = buildRebalancePlan(positions);
+  const rebalance = buildRebalancePlan(positions, null, sum(cashHoldings.map((item) => item.value)));
   return buildOrderPlan(
     positions.map((row, index) => ({ ...row, difference: rebalance[index].difference })),
+    cashHoldings,
     KINDS,
   );
 }
@@ -57,13 +57,13 @@ const brief = (plan) =>
   plan.orders.map((o) => `${o.accountId} ${o.action} ${o.name} ${o.quantity}`);
 
 /** 어떤 계좌도 가진 현금과 매도 대금보다 많이 사지 않는지 확인한다. */
-function assertNoOverspending(plan, holdings) {
+function assertNoOverspending(plan, cashHoldings) {
   const left = new Map();
   const change = (item, amount) => {
     const key = `${item.accountId}:${item.currency}`;
     left.set(key, (left.get(key) ?? 0) + Number(amount));
   };
-  holdings.filter((item) => item.kind === "cash").forEach((item) => change(item, item.quantity));
+  cashHoldings.forEach((item) => change(item, item.quantity));
   for (const order of plan.orders) {
     change(order, multiply(order.amount, order.action === "sell" ? 1 : -1));
   }
@@ -135,23 +135,28 @@ test("매도 대금을 바로 쓸 수 있는 계좌의 종목부터 판다", () 
   assert.deepEqual(brief(plan), ["2 sell ISA ETF 20", "2 buy 채권 20"]);
 });
 
-test("현금 비중이 목표보다 크면 종목을 팔지 않고 현금으로 산다", () => {
-  const plan = planOf([
-    ["주식", "90", [stock(GENERAL, "ETF", "70", "10000")]],
-    ["현금", "10", [cash(GENERAL, "300000")]],
-  ]);
+test("현금은 남기지 않고 부족한 자산군부터 산다", () => {
+  const plan = planOf(
+    [
+      ["주식", "50", [stock(GENERAL, "ETF", "60", "10000")]],
+      ["채권", "50", [stock(GENERAL, "채권", "30", "10000")]],
+    ],
+    [cash(GENERAL, "500000")],
+  );
 
-  assert.deepEqual(brief(plan), ["1 buy ETF 20"]);
+  assert.deepEqual(brief(plan), ["1 buy 채권 40", "1 buy ETF 10"]);
 });
 
-test("현금 비중이 목표보다 작으면 팔기만 하고 대금을 현금으로 남긴다", () => {
-  const plan = planOf([
-    ["주식", "80", [stock(GENERAL, "ETF", "90", "10000")]],
-    ["현금", "20", [cash(GENERAL, "100000")]],
-  ]);
+test("현금으로 다 채울 수 없을 때만 초과한 종목을 판다", () => {
+  const plan = planOf(
+    [
+      ["주식", "50", [stock(GENERAL, "ETF", "80", "10000")]],
+      ["채권", "50", [stock(GENERAL, "채권", "10", "10000")]],
+    ],
+    [cash(GENERAL, "100000")],
+  );
 
-  assert.deepEqual(brief(plan), ["1 sell ETF 10"]);
-  assert.deepEqual(plan.shortages, []);
+  assert.deepEqual(brief(plan), ["1 sell ETF 30", "1 buy 채권 40"]);
 });
 
 test("1주 단위로만 사고판다", () => {
@@ -162,40 +167,38 @@ test("1주 단위로만 사고판다", () => {
   ]);
 
   for (const order of plan.orders) assert.equal(order.quantity.scale, 0);
-  assertNoOverspending(plan, holdings);
+  assertNoOverspending(plan, []);
 });
 
-test("초과분을 팔 수 없으면 현금 목표를 깨면서까지 사지 않는다", () => {
+test("초과분을 팔 수 없으면 가진 현금만큼만 산다", () => {
   // 주식 초과분 100,000원은 1주(400,000원)보다 작아 팔 수 없다.
-  const plan = planOf([
-    ["주식", "35", [stock(GENERAL, "비싼 ETF", "1", "400000")]],
-    ["채권", "35", [stock(GENERAL, "채권", "3", "100000")]],
-    ["현금", "30", [cash(GENERAL, "300000")]],
-  ]);
+  const plan = planOf(
+    [
+      ["주식", "50", [stock(GENERAL, "비싼 ETF", "1", "400000")]],
+      ["채권", "50", [stock(GENERAL, "채권", "1", "100000")]],
+    ],
+    [cash(GENERAL, "100000")],
+  );
 
-  assert.deepEqual(plan.orders, []);
+  assert.deepEqual(brief(plan), ["1 buy 채권 1"]);
+  assert.deepEqual(plan.shortages, []);
 });
 
 test("외화 자산은 그 통화의 현금으로만 산다", () => {
   const usd = { currency: "USD", rate: "1400" };
-  const plan = planOf([
-    ["미국", "50", [stock(GENERAL, "VOO", "1", "500", usd)]],
-    ["현금", "50", [cash(GENERAL, "2100000")]],
-  ]);
+  const plan = planOf([["미국", "100", [stock(GENERAL, "VOO", "1", "500", usd)]]], [cash(GENERAL, "2100000")]);
 
   // 원화는 충분하지만 달러가 없다. 자동 환전은 하지 않는다.
   assert.deepEqual(plan.orders, []);
   assert.equal(plan.shortages[0].currency, "USD");
-  assert.equal(plan.shortages[0].amount.toString(), "500.00");
+  assert.equal(plan.shortages[0].amount.toString(), "1500.00");
 });
 
 test("매수 대상이 아닌 종목은 더 사지 않는다", () => {
-  const plan = planOf([
-    ["주식", "80", [stock(GENERAL, "개별주", "10", "10000", { isBuyTarget: false }), stock(GENERAL, "ETF", "0", "10000")]],
-    ["현금", "20", [cash(GENERAL, "900000")]],
-  ]);
+  const holdings = [stock(GENERAL, "개별주", "10", "10000", { isBuyTarget: false }), stock(GENERAL, "ETF", "0", "10000")];
+  const plan = planOf([["주식", "100", holdings]], [cash(GENERAL, "900000")]);
 
-  assert.deepEqual(brief(plan), ["1 buy ETF 70"]);
+  assert.deepEqual(brief(plan), ["1 buy ETF 90"]);
 });
 
 test("살 종목을 정하지 않은 자산군을 알려준다", () => {
@@ -209,19 +212,21 @@ test("살 종목을 정하지 않은 자산군을 알려준다", () => {
 });
 
 test("살 수 있는 계좌가 하나뿐인 자산군이 현금을 먼저 쓴다", () => {
-  const plan = planOf([
-    ["주식", "40", [stock(ISA, "ISA ETF", "0", "10000"), stock(GENERAL, "일반 ETF", "0", "10000")]],
-    ["채권", "40", [stock(ISA, "채권", "0", "10000")]],
-    ["현금", "20", [cash(ISA, "500000"), cash(GENERAL, "500000")]],
-  ]);
+  const plan = planOf(
+    [
+      ["주식", "60", [stock(ISA, "ISA ETF", "0", "10000"), stock(GENERAL, "일반 ETF", "0", "10000")]],
+      ["채권", "40", [stock(ISA, "채권", "0", "10000")]],
+    ],
+    [cash(ISA, "500000"), cash(GENERAL, "500000")],
+  );
 
-  assert.deepEqual(brief(plan), ["2 buy 채권 40", "2 buy ISA ETF 10", "1 buy 일반 ETF 30"]);
+  assert.deepEqual(brief(plan), ["2 buy 채권 40", "2 buy ISA ETF 10", "1 buy 일반 ETF 50"]);
 });
 
 test("소수점으로 보유한 종목은 정수 부분까지만 판다", () => {
   const plan = planOf([
     ["미국", "0", [stock(GENERAL, "VOO", "2.7", "100000")]],
-    ["현금", "100", [cash(GENERAL, "0")]],
+    ["채권", "100", []],
   ]);
   assert.deepEqual(brief(plan), ["1 sell VOO 2"]);
 });
@@ -240,13 +245,13 @@ test("무작위 상황에서도 계좌의 현금보다 많이 사거나 보유�
     const rows = [
       ["주식", "50", [some(), some()]],
       ["채권", "30", [some()]],
-      ["금", "10", [some()]],
-      ["현금", "10", [1, 2, 3].map((id) => cash(id, String(random(3000000))))],
+      ["금", "20", [some()]],
     ];
+    const cashHoldings = [1, 2, 3].map((id) => cash(id, String(random(3000000))));
     const holdings = rows.flatMap(([, , items]) => items);
-    const plan = planOf(rows);
+    const plan = planOf(rows, cashHoldings);
 
-    assertNoOverspending(plan, holdings);
+    assertNoOverspending(plan, cashHoldings);
     for (const order of plan.orders.filter((item) => item.action === "sell")) {
       const held = holdings.find((item) => item.id === order.holdingId);
       assert.ok(Number(order.quantity) <= Number(held.quantity));

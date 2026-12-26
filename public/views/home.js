@@ -52,7 +52,7 @@ function todoCard(snapshot) {
     ...snapshot.investments
       .filter((investment) => investment.level === "warning")
       .map((investment) => ({
-        text: `'${investment.name}'의 비중이 목표에서 벗어났습니다. 리밸런싱이 필요합니다.`,
+        text: `'${investment.name}'의 비중이나 현금이 기준을 벗어났습니다. 리밸런싱이 필요합니다.`,
         href: `#/investments/${investment.id}`,
       })),
     ...snapshot.investments
@@ -60,6 +60,12 @@ function todoCard(snapshot) {
       .map((investment) => ({
         text: `'${investment.name}'에 자산군을 정하지 않은 자산이 ${investment.undecided.length}개 있습니다.`,
         href: `#/investments/${investment.id}/items`,
+      })),
+    ...snapshot.investments
+      .filter((investment) => investment.unknownReason === "targets")
+      .map((investment) => ({
+        text: `'${investment.name}'의 목표 비중을 합이 100%가 되도록 수정해 주세요.`,
+        href: `#/investments/${investment.id}/edit`,
       })),
     ...snapshot.investments
       .filter((investment) => investment.accounts.length === 0)

@@ -5,12 +5,14 @@
  * 그 자산이 든 계좌와 투자의 합계도 null 이 된다. 그래야 틀린 비중으로 거래를 권하지 않는다.
  */
 
-import { ZERO, compare, dec, isZero, sum } from "./decimal.js";
+import { ZERO, compare, dec, divide, isZero, multiply, sum } from "./decimal.js";
 import { buildOrderPlan } from "./orderPlan.js";
-import { buildRebalancePlan, holdingValue } from "./rebalance.js";
+import { buildRebalancePlan, holdingValue, roundRatio } from "./rebalance.js";
 
 const STALE_PRICE_MS = 10 * 60 * 1000;
 const LEVELS = ["ok", "caution", "warning"];
+const HUNDRED = dec("100");
+const RATIO_SCALE = 2;
 
 /**
  * @param {{accounts: object[], holdings: object[], investments: object[], classes: object[],
@@ -54,7 +56,7 @@ function toAccount(row, holdings, { history, cashFlows }) {
     syncError: row.sync_error ?? null,
     holdings: own,
     total: isUnknown ? null : totalOf(own),
-    cash: isUnknown ? null : totalOf(own.filter((holding) => holding.kind === "cash")),
+    cash: isUnknown ? null : totalOf(own.filter(isCash)),
     history: history
       .filter(([, accountId]) => accountId === row.id)
       .map(([date, , value]) => ({ date, value: dec(value) })),
@@ -89,6 +91,10 @@ function toHolding(row, rates) {
   };
 }
 
+function isCash(holding) {
+  return holding.kind === "cash";
+}
+
 /** 하나라도 평가액을 모르면 합계도 모른다. */
 function totalOf(holdings) {
   return holdings.some((holding) => holding.value === null)
@@ -99,11 +105,15 @@ function totalOf(holdings) {
 /**
  * 투자에 등록한 계좌로 투자의 현황을 만든다.
  *
- * 패시브 투자의 total 은 자산군에 넣은 자산의 합이고, 비중의 기준이 된다. 다음 경우에는 unknownReason 을
- * 채우고 주문안을 만들지 않는다. 틀린 비중으로 거래를 권하지 않기 위해서다.
+ * 패시브 투자의 자산군 비중은 종목끼리 계산하고, 현금은 전체에서 차지하는 비율(cash.ratio)로 따로 본다.
+ * 현금의 목표는 0% 이지만 기준(cash.limitPct)보다 적으면 문제 삼지 않는다. 비중에 섞으면 적은 현금 때문에
+ * 다른 자산군이 부족해 보인다. total 은 자산군에 넣은 종목과 현금의 합이다.
+ *
+ * 다음 경우에는 unknownReason 을 채우고 주문안을 만들지 않는다. 틀린 비중으로 거래를 권하지 않기 위해서다.
  * - "account": 아직 한 번도 읽지 못한 계좌가 있다
  * - "rate": 환율을 몰라 평가액을 모르는 자산이 있다
- * - "undecided": 자산군을 정하지 않은 자산이 있다
+ * - "targets": 목표 비중의 합이 100% 가 아니다 (현금을 자산군으로 두던 투자를 옮긴 직후)
+ * - "undecided": 자산군을 정하지 않은 종목이 있다
  */
 function toInvestment(row, classRows, accounts) {
   const registered = accounts.filter((account) => account.investmentId === row.id);
@@ -125,7 +135,9 @@ function toInvestment(row, classRows, accounts) {
     return { ...base, total: totals.includes(null) ? null : sum(totals) };
   }
 
-  const holdings = registered.flatMap((account) => account.holdings);
+  const all = registered.flatMap((account) => account.holdings);
+  const cashHoldings = all.filter(isCash);
+  const holdings = all.filter((holding) => !isCash(holding));
   const own = classRows
     .filter((assetClass) => assetClass.investment_id === row.id)
     .map((assetClass) => ({
@@ -137,17 +149,20 @@ function toInvestment(row, classRows, accounts) {
   const undecided = holdings.filter(
     (holding) => !holding.isExcluded && !isZero(holding.quantity) && !own.some(({ id }) => id === holding.assetClassId),
   );
-  const total = totalOf(own.flatMap((assetClass) => assetClass.holdings));
-  const passive = { ...base, classes: own, undecided, total };
+  const total = totalOf([...own.flatMap((assetClass) => assetClass.holdings), ...cashHoldings]);
+  const cash = cashStatus(cashHoldings, total, row.cash_limit_pct);
+  const passive = { ...base, classes: own, cash, undecided, total };
   if (total === null) return { ...passive, level: "unknown", unknownReason: "rate" };
 
   const rebalance = buildRebalancePlan(
     own.map((assetClass) => ({ ...assetClass, currentValue: totalOf(assetClass.holdings) })),
     { warningThresholdPct: row.warning_pct, cautionThresholdPct: row.caution_pct },
+    cash.value,
   );
   const classes = own.map((assetClass, index) => ({ ...assetClass, ...rebalance[index] }));
   const unknownReason =
     (registered.some((account) => account.total === null && account.holdings.length === 0) && "account") ||
+    (compare(sum(own.map((assetClass) => assetClass.targetRatio)), HUNDRED) !== 0 && "targets") ||
     (undecided.length > 0 && "undecided") ||
     null;
   if (unknownReason) return { ...passive, classes, level: "unknown", unknownReason };
@@ -156,9 +171,18 @@ function toInvestment(row, classRows, accounts) {
   return {
     ...passive,
     classes,
-    level: worstLevel(classes),
-    plan: compare(total, ZERO) > 0 ? buildOrderPlan(classes, accountKinds) : null,
+    level: worstLevel([...classes, cash]),
+    plan: compare(total, ZERO) > 0 ? buildOrderPlan(classes, cashHoldings, accountKinds) : null,
   };
+}
+
+function cashStatus(holdings, total, limit) {
+  const value = totalOf(holdings);
+  const limitPct = dec(limit);
+  const hasValue = total !== null && compare(total, ZERO) > 0;
+  const ratio = hasValue ? divide(multiply(value, HUNDRED), total, RATIO_SCALE) : roundRatio(ZERO);
+  const alertLevel = hasValue && compare(ratio, limitPct) >= 0 ? "warning" : "ok";
+  return { value, ratio, limitPct, alertLevel, holdings };
 }
 
 /**

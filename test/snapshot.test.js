@@ -33,7 +33,7 @@ function rows(holdings) {
       { id: 1, name: "종합", broker: "kiwoom", kind: "general", investment_id: 1 },
       { id: 2, name: "ISA", broker: "kiwoom", kind: "isa", investment_id: 1 },
     ],
-    investments: [{ id: 1, name: "장기", kind: "passive", warning_pct: "20", caution_pct: "10" }],
+    investments: [{ id: 1, name: "장기", kind: "passive", warning_pct: "20", caution_pct: "10", cash_limit_pct: "5" }],
     classes: [
       { id: 10, investment_id: 1, name: "주식", target_ratio: "50" },
       { id: 11, investment_id: 1, name: "채권", target_ratio: "50" },
@@ -127,6 +127,7 @@ test("목표 비중의 합이 100%가 아니면 저장하지 않는다", () => {
     accountIds: [1],
     warningPct: "20",
     cautionPct: "10",
+    cashLimitPct: "5",
     classes: ratios.map((targetRatio, index) => ({ name: `자산 ${index}`, targetRatio })),
   });
 
@@ -134,6 +135,8 @@ test("목표 비중의 합이 100%가 아니면 저장하지 않는다", () => {
   assert.throws(() => normalizeInvestment(input("60", "30")), /100%/);
   assert.throws(() => normalizeInvestment({ ...input("100"), cautionPct: "30" }), /주의 기준/);
   assert.throws(() => normalizeInvestment({ ...input("100"), accountIds: [] }), /계좌를 하나 이상/);
+  assert.throws(() => normalizeInvestment({ ...input("100"), cashLimitPct: "0" }), /현금 알림 기준/);
+  assert.throws(() => normalizeInvestment({ ...input("100"), classes: [{ name: "현금", targetRatio: "100" }] }), /자동으로/);
 });
 
 test("액티브 투자는 이름과 계좌만 있으면 되고 자산군을 저장하지 않는다", () => {
@@ -161,6 +164,49 @@ test("자산군을 정하지 않은 자산이 있으면 비중은 보여주되 �
   assert.equal(investment.classes[0].currentRatio.toString(), "90.00");
 });
 
+const krw = (id, accountId, amount) => holding(id, accountId, null, amount, "1", { kind: "cash" });
+
+test("현금은 자산군을 정하지 않아도 들어가고, 자산군 비중에는 섞이지 않는다", () => {
+  const [investment] = buildSnapshot(
+    rows([holding(1, 1, 10, "50", "100"), holding(2, 2, 11, "50", "100"), krw(3, 1, "300"), krw(4, 2, "100")]),
+    RATES,
+  ).investments;
+
+  assert.deepEqual(investment.undecided, []);
+  assert.equal(investment.total.toString(), "10400");
+  assert.deepEqual([investment.cash.value.toString(), investment.cash.ratio.toString()], ["400", "3.85"]);
+  assert.deepEqual(investment.classes.map((item) => item.currentRatio.toString()), ["50.00", "50.00"]);
+  assert.equal(investment.level, "ok");
+  // 기준보다 적어도 지금 맞춘다면 현금을 모두 쓴다.
+  assert.deepEqual(investment.plan.orders.map(({ action, quantity }) => `${action} ${quantity}`), ["buy 2", "buy 1"]);
+});
+
+test("현금이 기준 이상이면 자산군이 목표와 같아도 경고이고, 기준은 바꿀 수 있다", () => {
+  const input = rows([holding(1, 1, 10, "95", "50"), holding(2, 2, 11, "95", "50"), krw(3, 1, "500")]);
+
+  const [investment] = buildSnapshot(input, RATES).investments;
+  assert.equal(investment.cash.ratio.toString(), "5.00");
+  assert.deepEqual([investment.level, investment.cash.alertLevel], ["warning", "warning"]);
+  input.investments[0].cash_limit_pct = "6";
+  assert.equal(buildSnapshot(input, RATES).investments[0].level, "ok");
+});
+
+test("현금만 있어도 살 종목이 정해져 있으면 주문안을 만든다", () => {
+  const [investment] = buildSnapshot(
+    rows([holding(1, 1, 10, "0", "100"), holding(2, 1, 11, "0", "100"), krw(3, 1, "1000")]),
+    RATES,
+  ).investments;
+  assert.equal(investment.level, "warning");
+  assert.deepEqual(investment.plan.orders.map(({ quantity }) => quantity.toString()), ["5", "5"]);
+});
+
+test("목표 비중의 합이 100%가 아니면 주문안을 만들지 않는다", () => {
+  const input = rows([holding(1, 1, 10, "1", "100"), holding(2, 1, 11, "9", "100")]);
+  input.classes[1].target_ratio = "40";
+  const [investment] = buildSnapshot(input, RATES).investments;
+  assert.deepEqual([investment.level, investment.unknownReason, investment.plan], ["unknown", "targets", null]);
+});
+
 test("한 번도 읽지 못한 계좌가 있으면 주문안을 만들지 않는다", () => {
   const input = rows([holding(1, 1, 10, "90", "100"), holding(2, 1, 11, "10", "100")]);
   input.accounts[1].account_tail = "2222";
@@ -178,7 +224,7 @@ test("등록하지 않은 계좌의 자산은 투자에 들어가지 않는다",
 
 test("액티브 투자는 등록한 계좌의 합계만 보고 비중을 판정하지 않는다", () => {
   const input = rows([holding(1, 1, null, "3", "100"), holding(2, 2, null, "1", "100")]);
-  input.investments = [{ id: 1, name: "단타", kind: "active", warning_pct: "20", caution_pct: "10" }];
+  input.investments = [{ id: 1, name: "단타", kind: "active", warning_pct: "20", caution_pct: "10", cash_limit_pct: "5" }];
   input.classes = [];
   const [investment] = buildSnapshot(input, RATES).investments;
   assert.equal(investment.total.toString(), "400");

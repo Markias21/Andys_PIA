@@ -5,7 +5,7 @@
  * 모든 금액·비율은 Dec 로 다루어 부동소수점 오차를 피한다.
  */
 
-import { ZERO, abs, compare, dec, divide, multiply, quantize, subtract, sum } from "./decimal.js";
+import { ZERO, abs, add, compare, dec, divide, multiply, quantize, subtract, sum } from "./decimal.js";
 
 const MONEY_SCALE = 0; // 금액은 원 단위로 반올림
 const RATIO_SCALE = 2; // 비율은 소수점 둘째 자리까지 (%)
@@ -39,10 +39,12 @@ export function totalValue(positions) {
  *        targetRatio 는 퍼센트 (40 이면 40%), currentValue 는 현재 평가액.
  * @param {{warningThresholdPct: unknown, cautionThresholdPct: unknown} | null} thresholds
  *        생략하면(null) 경고/주의 판정을 하지 않고 전부 "ok" 로 둔다.
+ * @param {unknown} cash 아직 투자하지 않은 현금. 비중에는 넣지 않고, 목표 금액에는 나누어 더한다.
  * @returns 자산군별 계산 결과. difference 가 양수면 매수, 음수면 매도.
  */
-export function buildRebalancePlan(positions, thresholds = null) {
+export function buildRebalancePlan(positions, thresholds = null, cash = ZERO) {
   const total = totalValue(positions);
+  const investable = add(total, cash);
   const hasValue = total.units > 0n;
 
   return positions.map((position) => {
@@ -51,9 +53,7 @@ export function buildRebalancePlan(positions, thresholds = null) {
       ? divide(multiply(position.currentValue, HUNDRED), total, RATIO_SCALE)
       : quantize(ZERO, RATIO_SCALE);
     const targetRatio = roundRatio(position.targetRatio);
-    const targetValue = hasValue
-      ? divide(multiply(total, position.targetRatio), HUNDRED, MONEY_SCALE)
-      : quantize(ZERO, MONEY_SCALE);
+    const targetValue = divide(multiply(investable, position.targetRatio), HUNDRED, MONEY_SCALE);
     const difference = subtract(targetValue, currentValue);
 
     return {

@@ -32,7 +32,7 @@ export const api = {
         order: "kind.desc,id",
       }),
       select("pia_investments", {
-        select: "id,name,kind,warning_pct::text,caution_pct::text",
+        select: "id,name,kind,warning_pct::text,caution_pct::text,cash_limit_pct::text",
         order: "id",
       }),
       select("pia_asset_classes", {
@@ -117,7 +117,7 @@ export const api = {
   },
 
   async saveInvestment(id, input) {
-    const { name, kind, accountIds, warningPct, cautionPct, classes } = normalizeInvestment(input);
+    const { name, kind, accountIds, warningPct, cautionPct, cashLimitPct, classes } = normalizeInvestment(input);
     return rpc("pia_save_investment", {
       p_id: id,
       p_name: name,
@@ -125,6 +125,7 @@ export const api = {
       p_account_ids: accountIds,
       p_warning_pct: warningPct,
       p_caution_pct: cautionPct,
+      p_cash_limit_pct: cashLimitPct,
       p_classes: classes.map((row) => ({
         id: row.id,
         name: row.name,

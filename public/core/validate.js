@@ -10,11 +10,13 @@ import { roundRatio } from "./rebalance.js";
 export const MAX_ASSET_CLASSES = 10;
 export const DEFAULT_WARNING_PCT = "20";
 export const DEFAULT_CAUTION_PCT = "10";
+export const DEFAULT_CASH_LIMIT_PCT = "5";
 
 const HUNDRED = dec("100");
 const ONE = dec("1");
 const MAX_THRESHOLD_PCT = dec("1000");
 
+const CASH_NAME = "현금"; // 자동으로 분류되므로 자산군 이름으로 쓰지 않는다
 const NAME_LENGTH = 40;
 const CLASS_NAME_LENGTH = 30;
 const SYMBOL_LENGTH = 20;
@@ -58,7 +60,7 @@ export function normalizeHolding(input) {
 
 /**
  * 액티브 투자는 이름과 계좌만 쓰므로 자산군은 비우고 이탈 기준은 기본값으로 둔다.
- * @param {{name, kind, accountIds: number[], warningPct, cautionPct,
+ * @param {{name, kind, accountIds: number[], warningPct, cautionPct, cashLimitPct,
  *          classes: {id?: number, name, targetRatio}[]}} input
  */
 export function normalizeInvestment(input) {
@@ -66,7 +68,13 @@ export function normalizeInvestment(input) {
   const base = { name: text(input.name, "투자 이름", NAME_LENGTH), kind: input.kind, accountIds: input.accountIds ?? [] };
   if (base.accountIds.length === 0) throw new ValidationError("이 투자에 사용하는 계좌를 하나 이상 골라 주세요.");
   if (base.kind === "active") {
-    return { ...base, classes: [], warningPct: dec(DEFAULT_WARNING_PCT), cautionPct: dec(DEFAULT_CAUTION_PCT) };
+    return {
+      ...base,
+      classes: [],
+      warningPct: dec(DEFAULT_WARNING_PCT),
+      cautionPct: dec(DEFAULT_CAUTION_PCT),
+      cashLimitPct: dec(DEFAULT_CASH_LIMIT_PCT),
+    };
   }
 
   const rows = Array.isArray(input?.classes) ? input.classes : [];
@@ -83,6 +91,9 @@ export function normalizeInvestment(input) {
   if (new Set(classes.map((row) => row.name)).size !== classes.length) {
     throw new ValidationError("자산군 이름은 중복될 수 없습니다.");
   }
+  if (classes.some((row) => row.name === CASH_NAME)) {
+    throw new ValidationError("현금은 자동으로 들어가므로 자산군으로 만들지 않아도 됩니다.");
+  }
   const total = sum(classes.map((row) => row.targetRatio));
   if (compare(total, HUNDRED) !== 0) {
     throw new ValidationError(`목표 비중의 합은 100%여야 합니다. (현재 ${total}%)`);
@@ -93,7 +104,8 @@ export function normalizeInvestment(input) {
   if (compare(cautionPct, warningPct) > 0) {
     throw new ValidationError("주의 기준은 경고 기준보다 클 수 없습니다.");
   }
-  return { ...base, classes, warningPct, cautionPct };
+  const cashLimitPct = threshold(input?.cashLimitPct, "현금 알림 기준", HUNDRED);
+  return { ...base, classes, warningPct, cautionPct, cashLimitPct };
 }
 
 /* ── 공통 ───────────────────────────────────────────────────── */
@@ -137,10 +149,10 @@ function ratio(value) {
   return parsed;
 }
 
-function threshold(value, label) {
+function threshold(value, label, max = MAX_THRESHOLD_PCT) {
   const parsed = roundRatio(number(value, label));
-  if (compare(parsed, ZERO) <= 0 || compare(parsed, MAX_THRESHOLD_PCT) > 0) {
-    throw new ValidationError(`${label}은(는) 0보다 크고 ${MAX_THRESHOLD_PCT}% 이하여야 합니다.`);
+  if (compare(parsed, ZERO) <= 0 || compare(parsed, max) > 0) {
+    throw new ValidationError(`${label}은(는) 0보다 크고 ${max}% 이하여야 합니다.`);
   }
   return parsed;
 }

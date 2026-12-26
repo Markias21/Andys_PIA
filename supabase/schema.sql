@@ -41,6 +41,11 @@ create table if not exists public.pia_investments (
 alter table public.pia_investments
     add column if not exists kind text not null default 'passive' check (kind in ('passive', 'active'));
 
+-- 현금의 목표는 언제나 0% 다. 투자 전체에서 차지하는 비율이 이 값(%) 이상일 때만 알린다.
+alter table public.pia_investments
+    add column if not exists cash_limit_pct numeric not null default 5
+        check (cash_limit_pct > 0 and cash_limit_pct <= 100);
+
 -- 계좌는 한 투자에만 등록한다. 같은 돈이 두 투자에서 계산되지 않게 하기 위해서다.
 alter table public.pia_accounts
     add column if not exists investment_id bigint references public.pia_investments (id) on delete set null;
@@ -57,7 +62,8 @@ create table if not exists public.pia_asset_classes (
 );
 
 -- kind 가 'cash' 면 quantity 는 통화 단위의 금액이고 price 는 1 이다.
--- 투자에 등록한 계좌의 자산은 자산군(asset_class_id)을 정하거나 투자에서 제외(is_excluded)한다.
+-- 투자에 등록한 계좌의 종목은 자산군(asset_class_id)을 정하거나 투자에서 제외(is_excluded)한다.
+-- 현금은 정하지 않아도 언제나 투자에 들어간다.
 -- 둘 다 아니면 아직 정하지 않은 것이라, 정할 때까지 그 투자의 주문안을 만들지 않는다.
 -- quantity 0 은 "아직 없지만 앞으로 살 종목" 이거나 "전부 판 종목" 이다.
 create table if not exists public.pia_holdings (
@@ -89,6 +95,20 @@ set investment_id = (
     limit 1
 )
 where a.investment_id is null;
+
+-- 현금을 자산군으로 두던 때의 데이터를 옮긴다. 현금만 들어 있던 자산군을 지우고 현금의 분류를 비운다.
+-- 지운 만큼 목표 비중의 합이 100% 보다 작아지므로, 앱이 투자를 수정해 달라고 안내한다.
+delete from public.pia_asset_classes c
+where not exists (select 1 from public.pia_holdings h where h.asset_class_id = c.id and h.kind = 'security')
+  and (
+      c.name = '현금'
+      or exists (select 1 from public.pia_holdings h where h.asset_class_id = c.id and h.kind = 'cash')
+  );
+update public.pia_holdings set asset_class_id = null, is_excluded = false
+where kind = 'cash' and (asset_class_id is not null or is_excluded);
+alter table public.pia_holdings drop constraint if exists pia_holdings_cash_unclassified;
+alter table public.pia_holdings add constraint pia_holdings_cash_unclassified
+    check (kind <> 'cash' or (asset_class_id is null and not is_excluded));
 
 -- 같은 계좌에 같은 종목이나 같은 통화의 현금이 두 줄로 들어가면 두 번 계산된다.
 create unique index if not exists pia_holdings_one_symbol_per_account
@@ -228,19 +248,19 @@ as $$
     update public.pia_holdings h
     set asset_class_id = known.asset_class_id
     from public.pia_accounts a, (
-        select o.kind, o.currency, o.symbol, min(o.asset_class_id) as asset_class_id
+        select o.currency, o.symbol, min(o.asset_class_id) as asset_class_id
         from public.pia_holdings o join public.pia_accounts oa on oa.id = o.account_id
         where oa.investment_id = p_investment_id
           and o.asset_class_id is not null
-          and (o.kind = 'cash' or o.symbol <> '')
-        group by o.kind, o.currency, o.symbol
+          and o.symbol <> ''
+        group by o.currency, o.symbol
         having count(distinct o.asset_class_id) = 1
     ) known
     where a.id = h.account_id
       and a.investment_id = p_investment_id
       and h.asset_class_id is null
       and not h.is_excluded
-      and (h.kind, h.currency, h.symbol) = (known.kind, known.currency, known.symbol);
+      and (h.currency, h.symbol) = (known.currency, known.symbol);
 $$;
 
 -- 투자, 자산군, 등록한 계좌를 한 트랜잭션으로 저장한다. 중간에 실패해 비중 합계가 100%가 아닌 상태로
@@ -250,9 +270,10 @@ $$;
 -- p_classes 는 [{"id": 3 또는 null, "name": "주식", "target_ratio": "60"}] 이고 액티브 투자면 비어 있다.
 -- p_account_ids 는 [1, 2] 처럼 등록할 계좌 전부다. 빠진 계좌는 투자에서 빠지고 그 자산의 분류도 비운다.
 drop function if exists public.pia_save_investment(bigint, text, numeric, numeric, jsonb);
+drop function if exists public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb);
 create or replace function public.pia_save_investment(
     p_id bigint, p_name text, p_kind text, p_warning_pct numeric, p_caution_pct numeric,
-    p_classes jsonb, p_account_ids jsonb
+    p_cash_limit_pct numeric, p_classes jsonb, p_account_ids jsonb
 )
 returns bigint
 language plpgsql
@@ -265,12 +286,13 @@ declare
     v_accounts bigint[] := array(select jsonb_array_elements_text(p_account_ids)::bigint);
 begin
     if v_id is null then
-        insert into public.pia_investments (name, kind, warning_pct, caution_pct)
-        values (p_name, p_kind, p_warning_pct, p_caution_pct)
+        insert into public.pia_investments (name, kind, warning_pct, caution_pct, cash_limit_pct)
+        values (p_name, p_kind, p_warning_pct, p_caution_pct, p_cash_limit_pct)
         returning id into v_id;
     else
         update public.pia_investments
-        set name = p_name, warning_pct = p_warning_pct, caution_pct = p_caution_pct
+        set name = p_name, warning_pct = p_warning_pct, caution_pct = p_caution_pct,
+            cash_limit_pct = p_cash_limit_pct
         where id = v_id
         returning kind into v_kind;
         if not found then
@@ -429,7 +451,7 @@ revoke execute on function public.pia_daily_history() from public, anon;
 revoke execute on function public.pia_apply_transactions(bigint, date, date, jsonb) from public, anon;
 revoke execute on function public.pia_cash_flows() from public, anon;
 revoke execute on function public.pia_inherit_classes(bigint) from public, anon;
-revoke execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb)
+revoke execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, jsonb, jsonb)
     from public, anon;
 
 grant usage on schema public to authenticated;
@@ -442,7 +464,7 @@ grant execute on function public.pia_daily_history() to authenticated;
 grant execute on function public.pia_apply_transactions(bigint, date, date, jsonb) to authenticated;
 grant execute on function public.pia_cash_flows() to authenticated;
 grant execute on function public.pia_inherit_classes(bigint) to authenticated;
-grant execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb)
+grant execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, jsonb, jsonb)
     to authenticated;
 
 -- 알림 함수(pia-notify)가 쓰는 서버 전용 역할. 모든 사용자의 투자를 확인해야 하므로 RLS 를 거치지 않는다.

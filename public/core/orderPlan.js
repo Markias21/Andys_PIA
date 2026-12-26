@@ -31,22 +31,23 @@ const AMOUNT_SCALE = 2; // 외화 금액은 소수점 둘째 자리(센트)까�
 export const PROTECTED_ACCOUNT_KINDS = new Set(["isa", "pension", "irp"]);
 
 /**
- * @typedef {{id: number, name: string, accountId: number, kind: "security" | "cash",
- *            currency: string, quantity: Dec, price: Dec, rate: Dec, value: Dec,
+ * @typedef {{id: number, name: string, accountId: number, currency: string,
+ *            quantity: Dec, price: Dec, rate: Dec, value: Dec,
  *            isBuyTarget: boolean}} PlanHolding
  *          rate 는 통화 1단위당 원화, value 는 원화 평가액이다.
  *
  * @param {{name: string, difference: Dec, holdings: PlanHolding[]}[]} classes
- *        difference 는 목표까지 필요한 원화 금액. 양수면 매수, 음수면 매도다.
+ *        종목만 담은 자산군. difference 는 목표까지 필요한 원화 금액. 양수면 매수, 음수면 매도다.
+ * @param {PlanHolding[]} cashHoldings 계좌·통화별 현금. 남기지 않고 매수에 쓴다.
  * @param {Map<number, string>} accountKinds 계좌 id → 계좌 종류
  * @returns {{orders: object[], transfers: object[], shortages: object[], missingTargets: string[]}}
  */
-export function buildOrderPlan(classes, accountKinds) {
-  const cash = new CashByAccount(classes);
-  const deficits = classes.filter(needsBuying);
+export function buildOrderPlan(classes, cashHoldings, accountKinds) {
+  const cash = new CashByAccount(cashHoldings);
+  const deficits = classes.filter((assetClass) => compare(assetClass.difference, ZERO) > 0);
 
   const sells = planSells(classes, cash, bucketsNeedingCash(deficits));
-  const spendable = add(sum(sells.map((order) => order.value)), cashToSpend(classes));
+  const spendable = sum([...sells, ...cashHoldings].map((item) => item.value));
   const { buys, shortages, missingTargets } = planBuys(deficits, cash, spendable);
 
   return {
@@ -56,36 +57,8 @@ export function buildOrderPlan(classes, accountKinds) {
   };
 }
 
-/* ── 자산군 분류 ────────────────────────────────────────────── */
-
-function isSecurity(holding) {
-  return holding.kind === "security";
-}
-
-function cashValueOf(assetClass) {
-  return sum(assetClass.holdings.filter((item) => !isSecurity(item)).map((item) => item.value));
-}
-
-function hasCash(assetClass) {
-  return assetClass.holdings.some((item) => !isSecurity(item));
-}
-
-/** 현금이 든 자산군은 사지 않는다. 다른 자산을 판 돈이 현금으로 남으면 저절로 채워진다. */
-function needsBuying(assetClass) {
-  return compare(assetClass.difference, ZERO) > 0 && !hasCash(assetClass);
-}
-
-/** 현금 비중이 목표보다 클 때 매수에 쓸 수 있는 금액. */
-function cashToSpend(classes) {
-  return sum(
-    classes
-      .filter((assetClass) => compare(assetClass.difference, ZERO) < 0)
-      .map((assetClass) => minimum(abs(assetClass.difference), cashValueOf(assetClass))),
-  );
-}
-
 function buyTargetsOf(assetClass) {
-  return assetClass.holdings.filter((item) => isSecurity(item) && item.isBuyTarget);
+  return assetClass.holdings.filter((item) => item.isBuyTarget);
 }
 
 function bucketsNeedingCash(deficits) {
@@ -100,11 +73,9 @@ function bucketOf({ accountId, currency }) {
 
 /** 계좌·통화마다 매수에 쓸 수 있는 현금. 금액은 그 통화 단위다. */
 class CashByAccount {
-  constructor(classes) {
+  constructor(cashHoldings) {
     this.buckets = new Map();
-    for (const holding of classes.flatMap((assetClass) => assetClass.holdings)) {
-      if (!isSecurity(holding)) this.change(holding, holding.quantity);
-    }
+    for (const holding of cashHoldings) this.change(holding, holding.quantity);
   }
 
   of(place) {
@@ -150,12 +121,9 @@ function planSells(classes, cash, neededBuckets) {
 }
 
 function sellFrom(assetClass, cash, neededBuckets) {
-  // 현금을 먼저 줄이고, 그래도 남는 만큼만 종목을 판다.
-  const excess = abs(assetClass.difference);
-  let remaining = subtract(excess, minimum(excess, cashValueOf(assetClass)));
-
+  let remaining = abs(assetClass.difference);
   const orders = [];
-  for (const holding of assetClass.holdings.filter(isSecurity).sort(sellOrder(neededBuckets))) {
+  for (const holding of [...assetClass.holdings].sort(sellOrder(neededBuckets))) {
     const sellable = wholeQuotient(holding.quantity, 1);
     const quantity = minimum(wholeQuotient(remaining, unitValue(holding)), sellable);
     if (isZero(quantity)) continue;

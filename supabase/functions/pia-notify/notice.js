@@ -58,9 +58,12 @@ function warningMessage(investment, { now }) {
   const deviated = investment.classes
     .filter((item) => item.alertLevel === "warning")
     .map((item) => `${item.name} ${Number(item.currentRatio)}% (목표 ${Number(item.targetRatio)}%)`);
+  const { cash } = investment;
+  const tooMuchCash = cash.alertLevel === "warning" && `현금 ${Number(cash.ratio)}% (기준 ${Number(cash.limitPct)}%)`;
   return {
     title: `'${investment.name}' 리밸런싱이 필요합니다`,
     body: [
+      tooMuchCash,
       summarize(deviated),
       ...orderLines(investment),
       needsMoney(investment.plan) && "계좌에 옮기거나 넣어야 할 돈이 있습니다. 앱에서 확인해 주세요.",

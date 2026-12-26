@@ -1,6 +1,7 @@
 /** 투자: 목록과 상세. 패시브는 비중과 계좌별 주문안을, 액티브는 추이와 보유 종목을 보여준다. */
 
 import { donut, gapBar, legend } from "../chart.js";
+import { isZero } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
 import {
   backLink,
@@ -14,6 +15,7 @@ import {
   moneyIn,
   pageHead,
   percent,
+  plainNumber,
   quantityIn,
   selectInput,
 } from "../ui.js";
@@ -101,6 +103,7 @@ function details(investment, base) {
   return [
     banner(investment, base),
     ratioCard(investment),
+    cashCard(investment, accounts),
     itemsCard(investment, accounts, base),
     planCard(investment, accounts, base),
   ];
@@ -111,7 +114,7 @@ const UNKNOWN_TEXT = {
   account: "아직 잔고를 읽지 못한 계좌가 있어 주문안을 만들지 않았습니다. PC 실행기를 확인해 주세요.",
 };
 
-function banner({ level, unknownReason, undecided }, base) {
+function banner({ level, unknownReason, undecided, classes }, base) {
   if (level === "ok") return null;
   if (unknownReason === "undecided") {
     return el("a", {
@@ -120,12 +123,22 @@ function banner({ level, unknownReason, undecided }, base) {
       text: `자산군을 정하지 않은 자산이 ${undecided.length}개 있습니다. 정하면 비중에 넣고 주문안을 만듭니다.`,
     });
   }
+  if (unknownReason === "targets") {
+    return el("a", {
+      class: "banner banner--caution",
+      href: `${base}/edit`,
+      text: "목표 비중의 합이 100%가 아닙니다. 현금을 뺀 자산군의 합이 100%가 되도록 수정해 주세요.",
+    });
+  }
   if (level === "unknown") return el("p", { class: "banner banner--caution", text: UNKNOWN_TEXT[unknownReason] });
-  const text =
-    level === "warning"
-      ? "비중이 목표에서 크게 벗어났습니다. 아래 주문안대로 리밸런싱해 주세요."
-      : "비중이 목표에서 조금 벗어났습니다. 아직 거래할 필요는 없습니다.";
-  return el("p", { class: `banner banner--${level}`, text });
+  return el("p", { class: `banner banner--${level}`, text: levelText(level, classes) });
+}
+
+function levelText(level, classes) {
+  if (level === "caution") return "비중이 목표에서 조금 벗어났습니다. 아직 거래할 필요는 없습니다.";
+  return classes.some((item) => item.alertLevel === "warning")
+    ? "비중이 목표에서 크게 벗어났습니다. 아래 주문안대로 리밸런싱해 주세요."
+    : "투자하지 않은 현금이 많습니다. 아래 주문안대로 매수해 주세요.";
 }
 
 function ratioCard({ classes }) {
@@ -160,6 +173,40 @@ function ratioCard({ classes }) {
   );
 }
 
+/** 현금은 목표 비중이 없으므로 자산군과 따로 보여준다. */
+function cashCard({ cash }, accounts) {
+  return card(
+    titleWithHelp("현금", "현금"),
+    el(
+      "div",
+      { class: "row" },
+      el(
+        "span",
+        { class: "row__name" },
+        `전체의 ${percent(cash.ratio)}`,
+        cash.alertLevel === "warning" && levelBadge(cash.alertLevel),
+        el("span", { class: "row__meta", text: `${plainNumber(cash.limitPct)}% 이상이면 알립니다` }),
+      ),
+      el("span", { class: "row__value", text: money(cash.value) }),
+    ),
+    cash.holdings.filter((holding) => !isZero(holding.quantity)).map((holding) => holdingRow(holding, accounts)),
+  );
+}
+
+function holdingRow(holding, accounts) {
+  return el(
+    "div",
+    { class: "row" },
+    el(
+      "span",
+      { class: "row__name" },
+      holding.name,
+      el("span", { class: "row__meta", text: accounts.get(holding.accountId).name }),
+    ),
+    el("span", { class: "row__value", text: money(holding.value) }),
+  );
+}
+
 function titleWithHelp(text, term) {
   return el("div", { class: "card__title" }, el("h2", { text }), help(term));
 }
@@ -178,19 +225,7 @@ function itemsCard({ classes }, accounts, base) {
         { class: "group" },
         el("h3", { text: `${assetClass.name} · ${percent(assetClass.currentRatio)}` }),
         assetClass.holdings.length === 0 && el("p", { class: "hint", text: "이 자산군에 넣은 자산이 없습니다." }),
-        assetClass.holdings.map((holding) =>
-          el(
-            "div",
-            { class: "row" },
-            el(
-              "span",
-              { class: "row__name" },
-              holding.name,
-              el("span", { class: "row__meta", text: accounts.get(holding.accountId).name }),
-            ),
-            el("span", { class: "row__value", text: money(holding.value) }),
-          ),
-        ),
+        assetClass.holdings.map((holding) => holdingRow(holding, accounts)),
       ),
     ),
   );
@@ -292,18 +327,19 @@ export function investmentItemsView(investment, { onAssign }) {
     pageHead("자산군 정하기", help("추가 매수")),
     el("p", {
       class: "subtitle",
-      text: "등록한 계좌의 자산을 어느 자산군에 넣을지 골라 주세요. 고르면 바로 저장됩니다.",
+      text: "등록한 계좌의 종목을 어느 자산군에 넣을지 골라 주세요. 고르면 바로 저장됩니다. 현금은 자동으로 들어갑니다.",
     }),
     el(
       "div",
       { class: "stack" },
-      investment.accounts.map((account) =>
-        card(
+      investment.accounts.map((account) => {
+        const securities = account.holdings.filter((holding) => holding.kind === "security");
+        return card(
           account.name,
-          account.holdings.length === 0 && el("p", { class: "hint", text: "보유 자산이 없습니다." }),
-          account.holdings.map((holding) => assignRow(holding, investment.classes, onAssign)),
-        ),
-      ),
+          securities.length === 0 && el("p", { class: "hint", text: "보유한 종목이 없습니다." }),
+          securities.map((holding) => assignRow(holding, investment.classes, onAssign)),
+        );
+      }),
     ),
     el("div", { class: "btn-row" }, linkButton(base, "완료")),
   );

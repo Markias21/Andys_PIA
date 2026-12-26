@@ -2,7 +2,7 @@
 
 import { ZERO, compare, isDecimal, sum } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
-import { DEFAULT_CAUTION_PCT, DEFAULT_WARNING_PCT, MAX_ASSET_CLASSES } from "../core/validate.js";
+import { DEFAULT_CASH_LIMIT_PCT, DEFAULT_CAUTION_PCT, DEFAULT_WARNING_PCT, MAX_ASSET_CLASSES } from "../core/validate.js";
 import { el, field, form, help, numberInput, pageHead, plainNumber } from "../ui.js";
 
 const FULL_RATIO = "100";
@@ -32,6 +32,7 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
   });
   const caution = numberInput({ value: plainNumber(investment?.cautionPct ?? DEFAULT_CAUTION_PCT) });
   const warning = numberInput({ value: plainNumber(investment?.warningPct ?? DEFAULT_WARNING_PCT) });
+  const cashLimit = numberInput({ value: plainNumber(investment?.cash?.limitPct ?? DEFAULT_CASH_LIMIT_PCT) });
   const rowsBox = el("div", {});
   const totalBox = el("p", { class: "ratio-total", "aria-live": "polite" });
   const addButton = el("button", {
@@ -104,6 +105,7 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
       rowsBox,
       addButton,
       totalBox,
+      el("p", { class: "hint", text: "현금은 자동으로 들어가므로 만들지 않아도 됩니다." }),
       investment &&
         el("p", { class: "hint", text: "자산군을 지우면 거기 넣은 자산은 자산군을 다시 정해야 합니다." }),
     ),
@@ -113,6 +115,7 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
       field("주의 기준 (%)", caution, { term: "이탈 기준" }),
       field("경고 기준 (%)", warning, { term: "이탈 기준" }),
     ),
+    field("현금 알림 기준 (%)", cashLimit, { term: "현금" }),
   ];
   const passiveBox = el("div", {});
   const kindBox = el("div", { class: "field" });
@@ -184,6 +187,7 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
               classes: rows,
               cautionPct: caution.value.trim(),
               warningPct: warning.value.trim(),
+              cashLimitPct: cashLimit.value.trim(),
             }),
         },
         kindBox,

@@ -87,7 +87,7 @@ async function notifyAll(signingKey: object) {
 async function notifyUser(userId: string, devices: Row[], signingKey: object) {
   const own = { user_id: `eq.${userId}` };
   const investments = await select("pia_investments", {
-    select: "id,name,kind,warning_pct::text,caution_pct::text,notified_reason",
+    select: "id,name,kind,warning_pct::text,caution_pct::text,cash_limit_pct::text,notified_reason",
     kind: "eq.passive",
     ...own,
   });
