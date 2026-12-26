@@ -37,7 +37,12 @@ export function accountListView({ accounts }) {
                 account.name,
                 el("span", { class: "row__meta", text: describeAccount(account) }),
               ),
-              el("span", { class: "row__value", text: money(account.total) }),
+              el(
+                "span",
+                { class: "row__value" },
+                money(account.total),
+                el("span", { class: "row__meta", text: `현금 ${money(account.cash)}` }),
+              ),
             ),
           ),
         ),
@@ -54,6 +59,7 @@ export function accountDetailView(account, { onRefreshPrices }) {
     pageHead(account.name, linkButton(`${base}/edit`, "수정", "btn--ghost btn--sm")),
     el("p", { class: "subtitle", text: describeAccount(account) }),
     el("p", { class: "total", text: money(account.total) }),
+    el("p", { class: "subtitle", text: `이 중 현금 ${money(account.cash)}` }),
     syncStatus(account),
     card(
       el(
@@ -71,7 +77,7 @@ export function accountDetailView(account, { onRefreshPrices }) {
       account.holdings.length === 0
         ? el("p", { class: "hint", text: "보유한 종목과 현금을 추가해 주세요." })
         : account.holdings.map((holding) => holdingRow(holding, account)),
-      el("div", { class: "btn-row" }, linkButton(`${base}/holdings/new`, "+ 자산 추가", "btn--secondary")),
+      el("div", { class: "btn-row" }, linkButton(`${base}/holdings/new`, account.tail === null ? "+ 자산 추가" : "+ 앞으로 살 종목 추가", "btn--secondary")),
     ),
     account.tail !== null && linkButton(`${base}/transactions`, "거래내역 보기", "btn--secondary btn--block"),
   );

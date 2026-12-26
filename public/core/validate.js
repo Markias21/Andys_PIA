@@ -4,6 +4,7 @@ import { isAccountKind, isBroker } from "./accounts.js";
 import { BASE_CURRENCY, isSupportedCurrency, labelOf } from "./currency.js";
 import { ZERO, compare, dec, isDecimal, sum } from "./decimal.js";
 import { ValidationError } from "./errors.js";
+import { isInvestmentKind } from "./investments.js";
 import { roundRatio } from "./rebalance.js";
 
 export const MAX_ASSET_CLASSES = 10;
@@ -55,9 +56,19 @@ export function normalizeHolding(input) {
   };
 }
 
-/** @param {{name, warningPct, cautionPct, classes: {id?: number, name, targetRatio}[]}} input */
+/**
+ * 액티브 투자는 이름과 계좌만 쓰므로 자산군은 비우고 이탈 기준은 기본값으로 둔다.
+ * @param {{name, kind, accountIds: number[], warningPct, cautionPct,
+ *          classes: {id?: number, name, targetRatio}[]}} input
+ */
 export function normalizeInvestment(input) {
-  const name = text(input?.name, "투자 이름", NAME_LENGTH);
+  if (!isInvestmentKind(input?.kind)) throw new ValidationError("투자의 종류를 골라 주세요.");
+  const base = { name: text(input.name, "투자 이름", NAME_LENGTH), kind: input.kind, accountIds: input.accountIds ?? [] };
+  if (base.accountIds.length === 0) throw new ValidationError("이 투자에 사용하는 계좌를 하나 이상 골라 주세요.");
+  if (base.kind === "active") {
+    return { ...base, classes: [], warningPct: dec(DEFAULT_WARNING_PCT), cautionPct: dec(DEFAULT_CAUTION_PCT) };
+  }
+
   const rows = Array.isArray(input?.classes) ? input.classes : [];
   if (rows.length < 1) throw new ValidationError("자산군을 하나 이상 만들어 주세요.");
   if (rows.length > MAX_ASSET_CLASSES) {
@@ -82,7 +93,7 @@ export function normalizeInvestment(input) {
   if (compare(cautionPct, warningPct) > 0) {
     throw new ValidationError("주의 기준은 경고 기준보다 클 수 없습니다.");
   }
-  return { name, classes, warningPct, cautionPct };
+  return { ...base, classes, warningPct, cautionPct };
 }
 
 /* ── 공통 ───────────────────────────────────────────────────── */

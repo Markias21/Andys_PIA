@@ -37,6 +37,15 @@ create table if not exists public.pia_investments (
     created_at  timestamptz not null default now()
 );
 
+-- passive 는 목표 비중으로 관리하고, active 는 등록한 계좌의 추이와 보유 종목만 본다. 만든 뒤에는 바꾸지 않는다.
+alter table public.pia_investments
+    add column if not exists kind text not null default 'passive' check (kind in ('passive', 'active'));
+
+-- 계좌는 한 투자에만 등록한다. 같은 돈이 두 투자에서 계산되지 않게 하기 위해서다.
+alter table public.pia_accounts
+    add column if not exists investment_id bigint references public.pia_investments (id) on delete set null;
+create index if not exists idx_pia_accounts_investment on public.pia_accounts (investment_id);
+
 -- 이름을 서로 맞바꾸는 수정도 되도록, 중복 검사는 트랜잭션이 끝날 때 한다.
 create table if not exists public.pia_asset_classes (
     id            bigint  generated always as identity primary key,
@@ -48,7 +57,8 @@ create table if not exists public.pia_asset_classes (
 );
 
 -- kind 가 'cash' 면 quantity 는 통화 단위의 금액이고 price 는 1 이다.
--- asset_class_id 가 비어 있으면 투자에 담지 않은 자산이다. 총자산에만 포함된다.
+-- 투자에 등록한 계좌의 자산은 자산군(asset_class_id)을 정하거나 투자에서 제외(is_excluded)한다.
+-- 둘 다 아니면 아직 정하지 않은 것이라, 정할 때까지 그 투자의 주문안을 만들지 않는다.
 -- quantity 0 은 "아직 없지만 앞으로 살 종목" 이거나 "전부 판 종목" 이다.
 create table if not exists public.pia_holdings (
     id               bigint      generated always as identity primary key,
@@ -65,6 +75,20 @@ create table if not exists public.pia_holdings (
     created_at       timestamptz not null default now(),
     check (kind <> 'cash' or (price = 1 and symbol = ''))
 );
+
+alter table public.pia_holdings add column if not exists is_excluded boolean not null default false;
+
+-- 자산을 하나씩 투자에 담던 때의 데이터를 옮긴다. 계좌를 투자에서 빼면 분류도 비우므로, 다시 실행해도 되살아나지 않는다.
+update public.pia_accounts a
+set investment_id = (
+    select c.investment_id
+    from public.pia_holdings h join public.pia_asset_classes c on c.id = h.asset_class_id
+    where h.account_id = a.id
+    group by c.investment_id
+    order by count(*) desc, c.investment_id
+    limit 1
+)
+where a.investment_id is null;
 
 -- 같은 계좌에 같은 종목이나 같은 통화의 현금이 두 줄로 들어가면 두 번 계산된다.
 create unique index if not exists pia_holdings_one_symbol_per_account
@@ -112,7 +136,15 @@ alter table public.pia_transactions enable row level security;
 
 drop policy if exists "own accounts" on public.pia_accounts;
 create policy "own accounts" on public.pia_accounts
-    for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+    for all
+    using (user_id = auth.uid())
+    with check (
+        user_id = auth.uid()
+        and (
+            investment_id is null
+            or exists (select 1 from public.pia_investments i where i.id = investment_id)
+        )
+    );
 
 drop policy if exists "own investments" on public.pia_investments;
 create policy "own investments" on public.pia_investments
@@ -151,13 +183,42 @@ create policy "own transactions" on public.pia_transactions
     with check (exists (select 1 from public.pia_accounts a where a.id = account_id));
 
 -- ── 투자 저장 ─────────────────────────────────────────────────
--- 투자와 자산군을 한 트랜잭션으로 저장한다. 중간에 실패해 비중 합계가 100%가 아닌 상태로
+-- 같은 투자의 다른 계좌에서 이미 분류한 종목이나 통화는 같은 자산군에 넣는다.
+-- 분류가 둘 이상으로 갈리면 사용자가 정하게 둔다.
+create or replace function public.pia_inherit_classes(p_investment_id bigint)
+returns void
+language sql
+security invoker
+set search_path = ''
+as $$
+    update public.pia_holdings h
+    set asset_class_id = known.asset_class_id
+    from public.pia_accounts a, (
+        select o.kind, o.currency, o.symbol, min(o.asset_class_id) as asset_class_id
+        from public.pia_holdings o join public.pia_accounts oa on oa.id = o.account_id
+        where oa.investment_id = p_investment_id
+          and o.asset_class_id is not null
+          and (o.kind = 'cash' or o.symbol <> '')
+        group by o.kind, o.currency, o.symbol
+        having count(distinct o.asset_class_id) = 1
+    ) known
+    where a.id = h.account_id
+      and a.investment_id = p_investment_id
+      and h.asset_class_id is null
+      and not h.is_excluded
+      and (h.kind, h.currency, h.symbol) = (known.kind, known.currency, known.symbol);
+$$;
+
+-- 투자, 자산군, 등록한 계좌를 한 트랜잭션으로 저장한다. 중간에 실패해 비중 합계가 100%가 아닌 상태로
 -- 남으면 잘못된 리밸런싱으로 이어지기 때문이다. 호출한 사용자의 권한으로 실행되어 RLS 가 적용된다.
 --
--- p_id 가 null 이면 새로 만든다. p_classes 는 [{"id": 3 또는 null, "name": "주식", "target_ratio": "60"}].
--- 목록에서 빠진 자산군은 지워지고, 거기 담겨 있던 자산은 투자에 담지 않은 상태가 된다.
+-- p_id 가 null 이면 새로 만든다. p_kind 는 새로 만들 때만 쓴다.
+-- p_classes 는 [{"id": 3 또는 null, "name": "주식", "target_ratio": "60"}] 이고 액티브 투자면 비어 있다.
+-- p_account_ids 는 [1, 2] 처럼 등록할 계좌 전부다. 빠진 계좌는 투자에서 빠지고 그 자산의 분류도 비운다.
+drop function if exists public.pia_save_investment(bigint, text, numeric, numeric, jsonb);
 create or replace function public.pia_save_investment(
-    p_id bigint, p_name text, p_warning_pct numeric, p_caution_pct numeric, p_classes jsonb
+    p_id bigint, p_name text, p_kind text, p_warning_pct numeric, p_caution_pct numeric,
+    p_classes jsonb, p_account_ids jsonb
 )
 returns bigint
 language plpgsql
@@ -166,19 +227,18 @@ set search_path = ''
 as $$
 declare
     v_id bigint := p_id;
+    v_kind text := p_kind;
+    v_accounts bigint[] := array(select jsonb_array_elements_text(p_account_ids)::bigint);
 begin
-    if (select coalesce(sum((c ->> 'target_ratio')::numeric), 0) from jsonb_array_elements(p_classes) c) <> 100 then
-        raise exception '목표 비중의 합은 100%%여야 합니다.';
-    end if;
-
     if v_id is null then
-        insert into public.pia_investments (name, warning_pct, caution_pct)
-        values (p_name, p_warning_pct, p_caution_pct)
+        insert into public.pia_investments (name, kind, warning_pct, caution_pct)
+        values (p_name, p_kind, p_warning_pct, p_caution_pct)
         returning id into v_id;
     else
         update public.pia_investments
         set name = p_name, warning_pct = p_warning_pct, caution_pct = p_caution_pct
-        where id = v_id;
+        where id = v_id
+        returning kind into v_kind;
         if not found then
             raise exception '투자를 찾을 수 없습니다.';
         end if;
@@ -200,11 +260,30 @@ begin
     from jsonb_array_elements(p_classes) with ordinality as c (item, ord)
     where c.item ->> 'id' is null;
 
-    -- 다른 화면에서 이미 지운 자산군이 섞여 있으면 합계가 어긋난다. 저장 결과로 한 번 더 확인한다.
-    if (select coalesce(sum(target_ratio), 0) from public.pia_asset_classes where investment_id = v_id) <> 100 then
-        raise exception '자산군이 다른 곳에서 바뀌었습니다. 새로고침한 뒤 다시 저장해 주세요.';
+    -- 다른 화면에서 이미 지운 자산군이 섞여 있으면 합계가 어긋난다. 그래서 받은 값이 아니라 저장 결과로 확인한다.
+    if (select coalesce(sum(target_ratio), 0) from public.pia_asset_classes where investment_id = v_id)
+        <> (case v_kind when 'active' then 0 else 100 end) then
+        raise exception '목표 비중의 합이 100%%가 아니거나 자산군이 다른 곳에서 바뀌었습니다. 새로고침한 뒤 다시 저장해 주세요.';
     end if;
 
+    if (
+        select count(*) from public.pia_accounts
+        where id = any (v_accounts) and (investment_id is null or investment_id = v_id)
+    ) <> cardinality(v_accounts) then
+        raise exception '삭제했거나 다른 투자에 등록한 계좌가 있습니다. 새로고침한 뒤 다시 저장해 주세요.';
+    end if;
+
+    -- 새로 등록하거나 빼는 계좌의 예전 분류는 이 투자의 것이 아니다.
+    update public.pia_holdings h
+    set asset_class_id = null, is_excluded = false
+    from public.pia_accounts a
+    where a.id = h.account_id
+      and ((a.investment_id is null and a.id = any (v_accounts))
+        or (a.investment_id = v_id and a.id <> all (v_accounts)));
+    update public.pia_accounts set investment_id = null where investment_id = v_id and id <> all (v_accounts);
+    update public.pia_accounts set investment_id = v_id where investment_id is null and id = any (v_accounts);
+
+    perform public.pia_inherit_classes(v_id);
     return v_id;
 end;
 $$;
@@ -242,6 +321,9 @@ begin
            (i ->> 'quantity')::numeric, (i ->> 'price')::numeric,
            case when i ->> 'kind' = 'cash' then null else now() end
     from jsonb_array_elements(p_inserts) i;
+
+    perform public.pia_inherit_classes(investment_id)
+    from public.pia_accounts where id = p_account_id and investment_id is not null;
 end;
 $$;
 
@@ -311,7 +393,9 @@ revoke execute on function public.pia_apply_sync(bigint, jsonb, jsonb) from publ
 revoke execute on function public.pia_daily_history() from public, anon;
 revoke execute on function public.pia_apply_transactions(bigint, date, date, jsonb) from public, anon;
 revoke execute on function public.pia_cash_flows() from public, anon;
-revoke execute on function public.pia_save_investment(bigint, text, numeric, numeric, jsonb) from public, anon;
+revoke execute on function public.pia_inherit_classes(bigint) from public, anon;
+revoke execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb)
+    from public, anon;
 
 grant usage on schema public to authenticated;
 grant select, insert, update, delete
@@ -322,4 +406,6 @@ grant execute on function public.pia_apply_sync(bigint, jsonb, jsonb) to authent
 grant execute on function public.pia_daily_history() to authenticated;
 grant execute on function public.pia_apply_transactions(bigint, date, date, jsonb) to authenticated;
 grant execute on function public.pia_cash_flows() to authenticated;
-grant execute on function public.pia_save_investment(bigint, text, numeric, numeric, jsonb) to authenticated;
+grant execute on function public.pia_inherit_classes(bigint) to authenticated;
+grant execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb)
+    to authenticated;

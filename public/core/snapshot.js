@@ -23,12 +23,11 @@ const LEVELS = ["ok", "caution", "warning"];
 export function buildSnapshot(rows, rates) {
   const holdings = rows.holdings.map((row) => toHolding(row, rates));
   const accounts = rows.accounts.map((row) => toAccount(row, holdings, rows));
-  const accountKinds = new Map(accounts.map((account) => [account.id, account.kind]));
 
   return {
     accounts,
     investments: rows.investments.map((investment) =>
-      toInvestment(investment, rows.classes, holdings, accountKinds),
+      toInvestment(investment, rows.classes, accounts),
     ),
     total: totalOf(holdings),
     missingCurrencies: [
@@ -48,12 +47,14 @@ function toAccount(row, holdings, { history, cashFlows }) {
     name: row.name,
     broker: row.broker,
     kind: row.kind,
+    investmentId: row.investment_id,
     // 실행기와 연동한 계좌만 값이 있다.
     tail,
     syncedAt,
     syncError: row.sync_error ?? null,
     holdings: own,
     total: isUnknown ? null : totalOf(own),
+    cash: isUnknown ? null : totalOf(own.filter((holding) => holding.kind === "cash")),
     history: history
       .filter(([, accountId]) => accountId === row.id)
       .map(([date, , value]) => ({ date, value: dec(value) })),
@@ -75,6 +76,7 @@ function toHolding(row, rates) {
     accountId: row.account_id,
     assetClassId: row.asset_class_id,
     isBuyTarget: row.is_buy_target,
+    isExcluded: row.is_excluded,
     kind: row.kind,
     name: row.name,
     symbol: row.symbol,
@@ -94,7 +96,36 @@ function totalOf(holdings) {
     : sum(holdings.map((holding) => holding.value));
 }
 
-function toInvestment(row, classRows, holdings, accountKinds) {
+/**
+ * 투자에 등록한 계좌로 투자의 현황을 만든다.
+ *
+ * 패시브 투자의 total 은 자산군에 넣은 자산의 합이고, 비중의 기준이 된다. 다음 경우에는 unknownReason 을
+ * 채우고 주문안을 만들지 않는다. 틀린 비중으로 거래를 권하지 않기 위해서다.
+ * - "account": 아직 한 번도 읽지 못한 계좌가 있다
+ * - "rate": 환율을 몰라 평가액을 모르는 자산이 있다
+ * - "undecided": 자산군을 정하지 않은 자산이 있다
+ */
+function toInvestment(row, classRows, accounts) {
+  const registered = accounts.filter((account) => account.investmentId === row.id);
+  const base = {
+    id: row.id,
+    name: row.name,
+    kind: row.kind,
+    accounts: registered,
+    warningPct: row.warning_pct,
+    cautionPct: row.caution_pct,
+    classes: [],
+    undecided: [],
+    unknownReason: null,
+    level: "ok",
+    plan: null,
+  };
+  if (row.kind === "active") {
+    const totals = registered.map((account) => account.total);
+    return { ...base, total: totals.includes(null) ? null : sum(totals) };
+  }
+
+  const holdings = registered.flatMap((account) => account.holdings);
   const own = classRows
     .filter((assetClass) => assetClass.investment_id === row.id)
     .map((assetClass) => ({
@@ -103,23 +134,27 @@ function toInvestment(row, classRows, holdings, accountKinds) {
       targetRatio: dec(assetClass.target_ratio),
       holdings: holdings.filter((holding) => holding.assetClassId === assetClass.id),
     }));
+  const undecided = holdings.filter(
+    (holding) => !holding.isExcluded && !isZero(holding.quantity) && !own.some(({ id }) => id === holding.assetClassId),
+  );
   const total = totalOf(own.flatMap((assetClass) => assetClass.holdings));
-  const base = {
-    id: row.id,
-    name: row.name,
-    warningPct: row.warning_pct,
-    cautionPct: row.caution_pct,
-    total,
-  };
-  if (total === null) return { ...base, classes: own, level: "unknown", plan: null };
+  const passive = { ...base, classes: own, undecided, total };
+  if (total === null) return { ...passive, level: "unknown", unknownReason: "rate" };
 
   const rebalance = buildRebalancePlan(
     own.map((assetClass) => ({ ...assetClass, currentValue: totalOf(assetClass.holdings) })),
     { warningThresholdPct: row.warning_pct, cautionThresholdPct: row.caution_pct },
   );
   const classes = own.map((assetClass, index) => ({ ...assetClass, ...rebalance[index] }));
+  const unknownReason =
+    (registered.some((account) => account.total === null && account.holdings.length === 0) && "account") ||
+    (undecided.length > 0 && "undecided") ||
+    null;
+  if (unknownReason) return { ...passive, classes, level: "unknown", unknownReason };
+
+  const accountKinds = new Map(registered.map((account) => [account.id, account.kind]));
   return {
-    ...base,
+    ...passive,
     classes,
     level: worstLevel(classes),
     plan: compare(total, ZERO) > 0 ? buildOrderPlan(classes, accountKinds) : null,

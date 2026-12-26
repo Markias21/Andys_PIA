@@ -44,11 +44,11 @@ const ROUTES = [
   },
   { path: /^investments$/, view: () => investmentListView(snapshot) },
   { path: /^investments\/new$/, view: () => investmentForm(null), isForm: true },
-  { path: /^investments\/(\d+)$/, view: (id) => investmentDetailView(investmentOf(id), snapshot.accounts) },
+  { path: /^investments\/(\d+)$/, view: (id) => investmentDetailView(investmentOf(id)) },
   { path: /^investments\/(\d+)\/edit$/, view: (id) => investmentForm(investmentOf(id)), isForm: true },
   {
     path: /^investments\/(\d+)\/items$/,
-    view: (id) => investmentItemsView(investmentOf(id), snapshot.accounts, { onAssign: assignHolding }),
+    view: (id) => investmentItemsView(investmentOf(id), { onAssign: assignHolding }),
     isForm: true,
   },
 ];
@@ -249,10 +249,11 @@ function holdingForm(account, holding) {
 }
 
 function investmentForm(investment) {
-  return investmentFormView(investment, {
+  return investmentFormView(investment, snapshot.accounts, {
     onSubmit: async (input) => {
       const id = await api.saveInvestment(investment?.id ?? null, input);
-      await finish("투자를 저장했습니다.", investment ? `investments/${id}` : `investments/${id}/items`);
+      const isNewPassive = investment === null && input.kind === "passive";
+      await finish("투자를 저장했습니다.", isNewPassive ? `investments/${id}/items` : `investments/${id}`);
     },
     onDelete: () =>
       removeAfterConfirm(

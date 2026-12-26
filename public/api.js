@@ -27,12 +27,12 @@ export const api = {
       select("pia_accounts", { select: "*", order: "id" }),
       select("pia_holdings", {
         select:
-          "id,account_id,asset_class_id,is_buy_target,kind,name,symbol,currency," +
+          "id,account_id,asset_class_id,is_buy_target,is_excluded,kind,name,symbol,currency," +
           "quantity::text,price::text,price_updated_at",
         order: "kind.desc,id",
       }),
       select("pia_investments", {
-        select: "id,name,warning_pct::text,caution_pct::text",
+        select: "id,name,kind,warning_pct::text,caution_pct::text",
         order: "id",
       }),
       select("pia_asset_classes", {
@@ -110,17 +110,19 @@ export const api = {
     await remove("pia_holdings", byId(id));
   },
 
-  /** 자산을 투자의 자산군에 담는다. assetClassId 가 null 이면 투자에서 뺀다. */
-  async assignHolding(id, { assetClassId, isBuyTarget }) {
-    const patch = { asset_class_id: assetClassId, is_buy_target: isBuyTarget };
+  /** 투자에 등록한 계좌의 자산을 자산군에 넣거나 투자에서 제외한다. */
+  async assignHolding(id, { assetClassId, isBuyTarget, isExcluded }) {
+    const patch = { asset_class_id: assetClassId, is_buy_target: isBuyTarget, is_excluded: isExcluded };
     found((await update("pia_holdings", byId(id), patch))[0]);
   },
 
   async saveInvestment(id, input) {
-    const { name, warningPct, cautionPct, classes } = normalizeInvestment(input);
+    const { name, kind, accountIds, warningPct, cautionPct, classes } = normalizeInvestment(input);
     return rpc("pia_save_investment", {
       p_id: id,
       p_name: name,
+      p_kind: kind,
+      p_account_ids: accountIds,
       p_warning_pct: warningPct,
       p_caution_pct: cautionPct,
       p_classes: classes.map((row) => ({

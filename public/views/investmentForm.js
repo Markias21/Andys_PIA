@@ -1,14 +1,20 @@
-/** 투자 만들기와 수정: 이름, 자산군별 목표 비중, 이탈 기준. */
+/** 투자 만들기와 수정: 종류, 이름, 사용하는 계좌. 패시브는 자산군별 목표 비중과 이탈 기준도 정한다. */
 
 import { ZERO, compare, isDecimal, sum } from "../core/decimal.js";
+import { INVESTMENT_KINDS } from "../core/investments.js";
 import { DEFAULT_CAUTION_PCT, DEFAULT_WARNING_PCT, MAX_ASSET_CLASSES } from "../core/validate.js";
 import { el, field, form, help, numberInput, pageHead, plainNumber } from "../ui.js";
 
 const FULL_RATIO = "100";
 const emptyRow = () => ({ id: null, name: "", targetRatio: "" });
 
-/** @param {object | null} investment 없으면 새 투자 */
-export function investmentFormView(investment, { onSubmit, onDelete }) {
+/**
+ * @param {object | null} investment 없으면 새 투자
+ * @param {object[]} accounts 모든 계좌
+ */
+export function investmentFormView(investment, accounts, { onSubmit, onDelete }) {
+  let kind = investment?.kind ?? INVESTMENT_KINDS[0].code;
+  const accountIds = new Set(investment?.accounts.map((account) => account.id));
   const rows = investment
     ? investment.classes.map((item) => ({
         id: item.id,
@@ -90,7 +96,75 @@ export function investmentFormView(investment, { onSubmit, onDelete }) {
     );
   }
 
+  const passiveFields = [
+    el(
+      "div",
+      { class: "field" },
+      el("div", { class: "field__label" }, el("span", { text: "자산군과 목표 비중 (%)" }), help("자산군")),
+      rowsBox,
+      addButton,
+      totalBox,
+      investment &&
+        el("p", { class: "hint", text: "자산군을 지우면 거기 넣은 자산은 자산군을 다시 정해야 합니다." }),
+    ),
+    el(
+      "div",
+      { class: "field-pair" },
+      field("주의 기준 (%)", caution, { term: "이탈 기준" }),
+      field("경고 기준 (%)", warning, { term: "이탈 기준" }),
+    ),
+  ];
+  const passiveBox = el("div", {});
+  const kindBox = el("div", { class: "field" });
+
+  /** 종류는 만들 때만 고른다. 액티브에는 자산군이 없어 나중에 바꾸면 분류가 모두 사라지기 때문이다. */
+  function renderKind() {
+    const selected = INVESTMENT_KINDS.find((item) => item.code === kind);
+    kindBox.replaceChildren(
+      el("div", { class: "field__label" }, el("span", { text: "투자의 종류" }), help("패시브와 액티브")),
+      investment
+        ? el("p", { text: selected.label })
+        : el(
+            "div",
+            { class: "segmented" },
+            INVESTMENT_KINDS.map(({ code, label }) =>
+              el("button", {
+                class: `segmented__item${code === kind ? " segmented__item--on" : ""}`,
+                type: "button",
+                text: label,
+                "aria-pressed": String(code === kind),
+                onclick: () => {
+                  kind = code;
+                  renderKind();
+                },
+              }),
+            ),
+          ),
+      el("p", { class: "hint", text: selected.hint }),
+    );
+    passiveBox.replaceChildren(...(kind === "passive" ? passiveFields : []));
+  }
+
+  function accountCheck(account) {
+    const isElsewhere = account.investmentId !== null && !accountIds.has(account.id);
+    return el(
+      "label",
+      { class: "check" },
+      el("input", {
+        type: "checkbox",
+        checked: accountIds.has(account.id),
+        disabled: isElsewhere,
+        onchange: (event) => {
+          if (event.target.checked) accountIds.add(account.id);
+          else accountIds.delete(account.id);
+        },
+      }),
+      isElsewhere ? `${account.name} (다른 투자에 등록됨)` : account.name,
+    );
+  }
+
   renderRows();
+  renderKind();
   return el(
     "div",
     {},
@@ -100,33 +174,30 @@ export function investmentFormView(investment, { onSubmit, onDelete }) {
       { class: "card" },
       form(
         {
-          submitText: investment ? "저장" : "만들고 자산 담기",
+          submitText: investment ? "저장" : "만들기",
           cancelHref: investment ? `#/investments/${investment.id}` : "#/investments",
           onSubmit: () =>
             onSubmit({
               name: name.value,
+              kind,
+              accountIds: [...accountIds],
               classes: rows,
               cautionPct: caution.value.trim(),
               warningPct: warning.value.trim(),
             }),
         },
+        kindBox,
         field("투자 이름", name),
         el(
           "div",
           { class: "field" },
-          el("div", { class: "field__label" }, el("span", { text: "자산군과 목표 비중 (%)" }), help("자산군")),
-          rowsBox,
-          addButton,
-          totalBox,
-          investment &&
-            el("p", { class: "hint", text: "자산군을 지우면 담긴 자산은 투자에서 빠지고 계좌에는 그대로 남습니다." }),
+          el("div", { class: "field__label" }, el("span", { text: "사용하는 계좌" })),
+          accounts.length === 0
+            ? el("a", { class: "notice", href: "#/accounts/new", text: "먼저 계좌를 추가해 주세요." })
+            : accounts.map(accountCheck),
+          el("p", { class: "hint", text: "계좌 하나는 투자 하나에만 등록할 수 있습니다. 빼면 그 계좌의 분류가 지워집니다." }),
         ),
-        el(
-          "div",
-          { class: "field-pair" },
-          field("주의 기준 (%)", caution, { term: "이탈 기준" }),
-          field("경고 기준 (%)", warning, { term: "이탈 기준" }),
-        ),
+        passiveBox,
       ),
     ),
     investment &&

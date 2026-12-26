@@ -2,8 +2,9 @@
 
 import { donut, legend } from "../chart.js";
 import { ZERO, compare, sum } from "../core/decimal.js";
-import { mergeHoldings } from "../core/snapshot.js";
-import { card, el, emptyState, levelBadge, linkButton, money, percent } from "../ui.js";
+import { card, el, emptyState, linkButton, money } from "../ui.js";
+import { investmentBadge } from "./investments.js";
+import { mergedHoldingsCard } from "./mergedHoldings.js";
 import { trendCard } from "./trend.js";
 
 export function homeView(snapshot) {
@@ -27,7 +28,7 @@ export function homeView(snapshot) {
     trendCard(snapshot.accounts),
     investmentsCard(snapshot.investments),
     accountsCard(snapshot),
-    holdingsCard(snapshot),
+    mergedHoldingsCard(snapshot),
   );
 }
 
@@ -55,10 +56,16 @@ function todoCard(snapshot) {
         href: `#/investments/${investment.id}`,
       })),
     ...snapshot.investments
-      .filter((investment) => investment.classes.every((item) => item.holdings.length === 0))
+      .filter((investment) => investment.undecided.length > 0)
       .map((investment) => ({
-        text: `'${investment.name}'에 담을 자산을 골라 주세요.`,
+        text: `'${investment.name}'에 자산군을 정하지 않은 자산이 ${investment.undecided.length}개 있습니다.`,
         href: `#/investments/${investment.id}/items`,
+      })),
+    ...snapshot.investments
+      .filter((investment) => investment.accounts.length === 0)
+      .map((investment) => ({
+        text: `'${investment.name}'에 사용하는 계좌를 등록해 주세요.`,
+        href: `#/investments/${investment.id}/edit`,
       })),
   ];
   if (todos.length === 0) return null;
@@ -72,7 +79,7 @@ function investmentsCard(investments) {
   if (investments.length === 0) {
     return emptyState(
       "투자를 만들어 보세요",
-      "목표 비중을 정하고 여러 계좌의 자산을 한데 묶어 관리합니다.",
+      "계좌를 등록하고 목표 비중으로 관리하거나, 추이만 볼 수 있습니다.",
       linkButton("#/investments/new", "투자 만들기"),
     );
   }
@@ -82,7 +89,7 @@ function investmentsCard(investments) {
       el(
         "a",
         { class: "row", href: `#/investments/${investment.id}` },
-        el("span", { class: "row__name" }, investment.name, levelBadge(investment.level)),
+        el("span", { class: "row__name" }, investment.name, investmentBadge(investment)),
         el("span", { class: "row__value", text: money(investment.total) }),
       ),
     ),
@@ -100,8 +107,8 @@ function accountsCard({ accounts, total }) {
   }));
   const outside = sum(
     accounts
+      .filter((account) => account.investmentId === null)
       .flatMap((account) => account.holdings)
-      .filter((holding) => holding.assetClassId === null)
       .map((holding) => holding.value),
   );
   return card(
@@ -113,25 +120,6 @@ function accountsCard({ accounts, total }) {
       legend(segments, (segment) => money(segment.total)),
     ),
     compare(outside, ZERO) > 0 &&
-      el("p", { class: "hint", text: `이 중 ${money(outside)}은 투자에 담지 않은 자산입니다.` }),
-  );
-}
-
-/** 계좌를 가리지 않고 같은 종목을 합쳐 보여준다. */
-function holdingsCard({ accounts, total }) {
-  const holdings = mergeHoldings(accounts);
-  if (holdings.length === 0) return null;
-  const share = (value) =>
-    total === null || compare(total, ZERO) === 0 ? null : percent((Number(value) / Number(total)) * 100);
-  return card(
-    "종목별 자산",
-    holdings.map(({ name, value, accountNames }) =>
-      el(
-        "div",
-        { class: "row" },
-        el("span", { class: "row__name" }, name, el("span", { class: "row__meta", text: accountNames.join(", ") })),
-        el("span", { class: "row__value" }, money(value), el("span", { class: "row__meta", text: share(value) })),
-      ),
-    ),
+      el("p", { class: "hint", text: `이 중 ${money(outside)}은 투자에 등록하지 않은 계좌의 자산입니다.` }),
   );
 }

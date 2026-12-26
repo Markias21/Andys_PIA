@@ -22,6 +22,8 @@ const MESSAGES = new Map([
 ]);
 
 const UNIQUE_VIOLATION = "23505"; // Postgres 오류 코드
+// 없는 테이블, 열, 함수를 불렀다. 앱은 새 버전인데 schema.sql 을 다시 실행하지 않은 경우다.
+const OUTDATED_SCHEMA = new Set(["42P01", "42703", "42883", "PGRST202", "PGRST204", "PGRST205"]);
 
 export function isConfigured() {
   return Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
@@ -223,6 +225,9 @@ function offlineMessage() {
 function describe(payload, status) {
   if (payload?.code === UNIQUE_VIOLATION) {
     return "이 계좌에 같은 종목이나 같은 통화의 현금이 이미 있습니다. 기존 항목을 수정해 주세요.";
+  }
+  if (OUTDATED_SCHEMA.has(payload?.code)) {
+    return "데이터베이스가 예전 버전입니다. Supabase 의 SQL Editor 에서 supabase/schema.sql 을 다시 실행해 주세요.";
   }
   const raw =
     payload?.error_description ?? payload?.msg ?? payload?.message ?? payload?.error ?? null;

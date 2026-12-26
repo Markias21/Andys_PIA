@@ -1,6 +1,7 @@
-/** 투자: 목록과 상세. 상세에는 비중과 계좌별 주문안이 나온다. */
+/** 투자: 목록과 상세. 패시브는 비중과 계좌별 주문안을, 액티브는 추이와 보유 종목을 보여준다. */
 
 import { donut, gapBar, legend } from "../chart.js";
+import { INVESTMENT_KINDS } from "../core/investments.js";
 import {
   backLink,
   card,
@@ -16,6 +17,14 @@ import {
   quantityIn,
   selectInput,
 } from "../ui.js";
+import { mergedHoldingsCard } from "./mergedHoldings.js";
+import { trendCard } from "./trend.js";
+
+/** 액티브 투자에는 비중의 상태가 없으므로 종류를 보여준다. */
+export function investmentBadge({ kind, level }) {
+  if (kind === "passive") return levelBadge(level);
+  return el("span", { class: "badge", text: INVESTMENT_KINDS.find((item) => item.code === kind).label });
+}
 
 export function investmentListView({ investments }) {
   return el(
@@ -23,7 +32,7 @@ export function investmentListView({ investments }) {
     {},
     pageHead("투자", help("투자"), linkButton("#/investments/new", "+ 투자 만들기", "btn--sm")),
     investments.length === 0
-      ? emptyState("아직 투자가 없습니다", "목표 비중을 정하고 여러 계좌의 자산을 담아 보세요.")
+      ? emptyState("아직 투자가 없습니다", "투자에 사용하는 계좌를 등록해 보세요.")
       : el(
           "div",
           { class: "stack" },
@@ -35,13 +44,13 @@ export function investmentListView({ investments }) {
                 "span",
                 { class: "row__name" },
                 investment.name,
-                el("span", { class: "row__meta", text: describeTargets(investment) }),
+                el("span", { class: "row__meta", text: describe(investment) }),
               ),
               el(
                 "span",
                 { class: "row__value" },
                 money(investment.total),
-                el("span", { class: "row__badge" }, levelBadge(investment.level)),
+                el("span", { class: "row__badge" }, investmentBadge(investment)),
               ),
             ),
           ),
@@ -49,13 +58,13 @@ export function investmentListView({ investments }) {
   );
 }
 
-function describeTargets({ classes }) {
+function describe({ kind, classes, accounts }) {
+  if (kind === "active") return accounts.map((account) => account.name).join(", ");
   return classes.map((item) => `${item.name} ${Number(item.targetRatio)}%`).join(" · ");
 }
 
-export function investmentDetailView(investment, accounts) {
+export function investmentDetailView(investment) {
   const base = `#/investments/${investment.id}`;
-  const isEmpty = investment.classes.every((item) => item.holdings.length === 0);
   return el(
     "div",
     {},
@@ -65,34 +74,51 @@ export function investmentDetailView(investment, accounts) {
     el(
       "div",
       { class: "stack" },
-      isEmpty
-        ? emptyState(
-            "담은 자산이 없습니다",
-            "계좌에 있는 종목과 현금을 자산군에 담으면 비중을 볼 수 있습니다.",
-            linkButton(`${base}/items`, "담을 자산 고르기"),
-          )
-        : details(investment, new Map(accounts.map((account) => [account.id, account])), base),
+      details(investment, base),
     ),
   );
 }
 
-function details(investment, accounts, base) {
-  if (investment.level === "unknown") {
-    return el("p", {
-      class: "banner banner--caution",
-      text: "환율을 가져오지 못한 자산이 있어 비중을 계산하지 않았습니다. 잠시 뒤 다시 열어 주세요.",
-    });
+function details(investment, base) {
+  if (investment.accounts.length === 0) {
+    return emptyState(
+      "등록한 계좌가 없습니다",
+      "이 투자에 사용하는 계좌를 등록해 주세요.",
+      linkButton(`${base}/edit`, "계좌 등록"),
+    );
   }
+  if (investment.kind === "active") {
+    return [
+      trendCard(investment.accounts) ??
+        el("p", { class: "hint", text: "자산 추이는 PC 실행기가 평가액을 기록한 날부터 보입니다." }),
+      mergedHoldingsCard(investment),
+    ];
+  }
+  const accounts = new Map(investment.accounts.map((account) => [account.id, account]));
+  if (investment.unknownReason === "rate") return banner(investment, base);
   return [
-    banner(investment),
+    banner(investment, base),
     ratioCard(investment),
     itemsCard(investment, accounts, base),
     planCard(investment, accounts, base),
   ];
 }
 
-function banner({ level }) {
+const UNKNOWN_TEXT = {
+  rate: "환율을 가져오지 못한 자산이 있어 비중을 계산하지 않았습니다. 잠시 뒤 다시 열어 주세요.",
+  account: "아직 잔고를 읽지 못한 계좌가 있어 주문안을 만들지 않았습니다. PC 실행기를 확인해 주세요.",
+};
+
+function banner({ level, unknownReason, undecided }, base) {
   if (level === "ok") return null;
+  if (unknownReason === "undecided") {
+    return el("a", {
+      class: "banner banner--caution",
+      href: `${base}/items`,
+      text: `자산군을 정하지 않은 자산이 ${undecided.length}개 있습니다. 정하면 비중에 넣고 주문안을 만듭니다.`,
+    });
+  }
+  if (level === "unknown") return el("p", { class: "banner banner--caution", text: UNKNOWN_TEXT[unknownReason] });
   const text =
     level === "warning"
       ? "비중이 목표에서 크게 벗어났습니다. 아래 주문안대로 리밸런싱해 주세요."
@@ -141,15 +167,15 @@ function itemsCard({ classes }, accounts, base) {
     el(
       "div",
       { class: "card__head" },
-      el("h2", { class: "card__title", text: "담은 자산" }),
-      linkButton(`${base}/items`, "담을 자산 고르기", "btn--ghost btn--sm"),
+      el("h2", { class: "card__title", text: "자산군별 자산" }),
+      linkButton(`${base}/items`, "자산군 정하기", "btn--ghost btn--sm"),
     ),
     classes.map((assetClass) =>
       el(
         "div",
         { class: "group" },
         el("h3", { text: `${assetClass.name} · ${percent(assetClass.currentRatio)}` }),
-        assetClass.holdings.length === 0 && el("p", { class: "hint", text: "담은 자산이 없습니다." }),
+        assetClass.holdings.length === 0 && el("p", { class: "hint", text: "이 자산군에 넣은 자산이 없습니다." }),
         assetClass.holdings.map((holding) =>
           el(
             "div",
@@ -198,7 +224,7 @@ function planSteps(plan, accounts, base) {
       (item) =>
         `'${nameOf(item.fromAccountId)}' 계좌에서 '${nameOf(item.toAccountId)}' 계좌로 ` +
         `옮길 금액: ${moneyIn(item.amount, item.currency)} (${item.className} 매수용). ` +
-        "옮긴 뒤 두 계좌의 현금을 고치고 이 투자에 담으면 매수할 수량이 나옵니다.",
+        "옮긴 돈이 두 계좌에 반영되면 매수할 수량이 나옵니다.",
     ),
     ...plan.shortages.map(
       (item) =>
@@ -223,7 +249,7 @@ function planSteps(plan, accounts, base) {
       el("a", {
         class: "notice",
         href: `${base}/items`,
-        text: `${name}에 추가로 살 종목이 없습니다. 담을 자산에서 종목을 정해 주세요.`,
+        text: `${name}에 추가로 살 종목이 없습니다. 계좌에 종목을 추가하고 자산군을 정해 주세요.`,
       }),
     ),
   ];
@@ -250,40 +276,44 @@ function orderRow(order, account) {
   );
 }
 
-/* ── 담을 자산 고르기 ───────────────────────────────────────── */
+/* ── 자산군 정하기 ──────────────────────────────────────────── */
 
-const NOT_INCLUDED = "";
-const ELSEWHERE = "elsewhere";
+const UNDECIDED = "";
+const EXCLUDED = "excluded";
 
-export function investmentItemsView(investment, accounts, { onAssign }) {
+export function investmentItemsView(investment, { onAssign }) {
   const base = `#/investments/${investment.id}`;
   return el(
     "div",
     {},
     backLink(base, investment.name),
-    pageHead("담을 자산 고르기", help("추가 매수")),
-    el("p", { class: "subtitle", text: "자산마다 어느 자산군에 넣을지 골라 주세요. 고르면 바로 저장됩니다." }),
-    accounts.length === 0
-      ? emptyState("계좌가 없습니다", "먼저 계좌와 보유 자산을 추가해 주세요.", linkButton("#/accounts/new", "계좌 추가"))
-      : el(
-          "div",
-          { class: "stack" },
-          accounts.map((account) =>
-            card(
-              account.name,
-              account.holdings.length === 0 && el("p", { class: "hint", text: "보유 자산이 없습니다." }),
-              account.holdings.map((holding) => assignRow(holding, investment.classes, onAssign)),
-            ),
-          ),
+    pageHead("자산군 정하기", help("추가 매수")),
+    el("p", {
+      class: "subtitle",
+      text: "등록한 계좌의 자산을 어느 자산군에 넣을지 골라 주세요. 고르면 바로 저장됩니다.",
+    }),
+    el(
+      "div",
+      { class: "stack" },
+      investment.accounts.map((account) =>
+        card(
+          account.name,
+          account.holdings.length === 0 && el("p", { class: "hint", text: "보유 자산이 없습니다." }),
+          account.holdings.map((holding) => assignRow(holding, investment.classes, onAssign)),
         ),
+      ),
+    ),
     el("div", { class: "btn-row" }, linkButton(base, "완료")),
   );
 }
 
 function assignRow(holding, classes, onAssign) {
   const row = el("div", { class: "assign" });
-  const isHere = (id) => classes.some((item) => item.id === id);
-  let state = { assetClassId: holding.assetClassId, isBuyTarget: holding.isBuyTarget };
+  let state = {
+    assetClassId: classes.some((item) => item.id === holding.assetClassId) ? holding.assetClassId : null,
+    isBuyTarget: holding.isBuyTarget,
+    isExcluded: holding.isExcluded,
+  };
 
   async function change(patch) {
     const before = state;
@@ -294,14 +324,13 @@ function assignRow(holding, classes, onAssign) {
   }
 
   function render(isSaving) {
-    const { assetClassId, isBuyTarget } = state;
-    const inOther = assetClassId !== null && !isHere(assetClassId);
+    const { assetClassId, isBuyTarget, isExcluded } = state;
+    const isUndecided = assetClassId === null && !isExcluded;
     const options = [
-      { code: NOT_INCLUDED, label: "담지 않음" },
-      ...(inOther ? [{ code: ELSEWHERE, label: "다른 투자에 담김", disabled: true }] : []),
+      ...(isUndecided ? [{ code: UNDECIDED, label: "골라 주세요", disabled: true }] : []),
       ...classes.map((item) => ({ code: String(item.id), label: item.name })),
+      { code: EXCLUDED, label: "제외" },
     ];
-    const selected = inOther ? ELSEWHERE : String(assetClassId ?? NOT_INCLUDED);
 
     row.replaceChildren(
       el(
@@ -310,12 +339,16 @@ function assignRow(holding, classes, onAssign) {
         holding.name,
         el("span", { class: "row__meta", text: money(holding.value) }),
       ),
-      selectInput(options, selected, {
+      selectInput(options, isUndecided ? UNDECIDED : isExcluded ? EXCLUDED : String(assetClassId), {
         disabled: isSaving,
         "aria-label": `${holding.name}의 자산군`,
-        onchange: (event) => change({ assetClassId: Number(event.target.value) || null }),
+        onchange: ({ target }) =>
+          change({
+            assetClassId: target.value === EXCLUDED ? null : Number(target.value),
+            isExcluded: target.value === EXCLUDED,
+          }),
       }),
-      ...(holding.kind === "security" && isHere(assetClassId)
+      ...(holding.kind === "security" && assetClassId !== null
         ? [
             el(
               "label",
