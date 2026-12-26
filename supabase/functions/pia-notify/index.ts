@@ -139,7 +139,7 @@ async function loadSnapshot(accounts: Row[], investments: Row[]) {
     investments.length === 0
       ? []
       : await select("pia_asset_classes", {
-          select: "id,investment_id,name,target_ratio::text",
+          select: "id,investment_id,name,target_ratio::text,expected_return",
           investment_id: `in.(${investments.map(({ id }) => id)})`,
           order: "position,id",
         });

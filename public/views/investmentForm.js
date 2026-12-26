@@ -2,11 +2,13 @@
 
 import { ZERO, compare, isDecimal, sum } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
+import { EXPECTED_RETURNS, guessExpectedReturn } from "../core/placement.js";
 import { DEFAULT_CASH_LIMIT_PCT, DEFAULT_CAUTION_PCT, DEFAULT_WARNING_PCT, MAX_ASSET_CLASSES } from "../core/validate.js";
-import { el, field, form, help, numberInput, pageHead, plainNumber } from "../ui.js";
+import { el, field, form, help, numberInput, pageHead, plainNumber, selectInput } from "../ui.js";
 
 const FULL_RATIO = "100";
-const emptyRow = () => ({ id: null, name: "", targetRatio: "" });
+const AUTO = "";
+const emptyRow = () => ({ id: null, name: "", targetRatio: "", expectedReturn: null });
 
 /**
  * @param {object | null} investment 없으면 새 투자
@@ -20,6 +22,7 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
         id: item.id,
         name: item.name,
         targetRatio: plainNumber(item.targetRatio),
+        expectedReturn: item.expectedReturnChoice,
       }))
     : [emptyRow(), emptyRow()];
 
@@ -34,6 +37,7 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
   const warning = numberInput({ value: plainNumber(investment?.warningPct ?? DEFAULT_WARNING_PCT) });
   const cashLimit = numberInput({ value: plainNumber(investment?.cash?.limitPct ?? DEFAULT_CASH_LIMIT_PCT) });
   const rowsBox = el("div", {});
+  const returnsBox = el("div", {});
   const totalBox = el("p", { class: "ratio-total", "aria-live": "polite" });
   const addButton = el("button", {
     class: "btn btn--secondary btn--sm",
@@ -56,6 +60,30 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
     rowsBox.replaceChildren(...rows.map(classRow));
     addButton.disabled = rows.length >= MAX_ASSET_CLASSES;
     renderTotal();
+    renderReturns();
+  }
+
+  /** 대부분은 이름으로 짐작한 값이면 충분하므로 접어 둔다. */
+  function renderReturns() {
+    const labelOf = (code) => EXPECTED_RETURNS.find((item) => item.code === code).label;
+    returnsBox.replaceChildren(
+      ...rows
+        .filter((row) => row.name.trim() !== "")
+        .map((row) =>
+          field(
+            row.name,
+            selectInput(
+              [{ code: AUTO, label: `자동 (${labelOf(guessExpectedReturn(row.name))})` }, ...EXPECTED_RETURNS],
+              row.expectedReturn ?? AUTO,
+              {
+                onchange: (event) => {
+                  row.expectedReturn = event.target.value || null;
+                },
+              },
+            ),
+          ),
+        ),
+    );
   }
 
   function classRow(row, index) {
@@ -72,6 +100,7 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
         "aria-label": `${label} 이름`,
         oninput: (event) => {
           row.name = event.target.value;
+          renderReturns();
         },
       }),
       numberInput({
@@ -116,6 +145,13 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
       field("경고 기준 (%)", warning, { term: "이탈 기준" }),
     ),
     field("현금 알림 기준 (%)", cashLimit, { term: "현금" }),
+    el(
+      "details",
+      { class: "field" },
+      el("summary", { text: "자산군별 기대 수익 (ISA에 담을 순서)" }),
+      el("p", { class: "hint", text: "기대 수익이 높고 세금이 붙는 자산군을 ISA와 연금 계좌에 먼저 담습니다. 목표 비중은 바뀌지 않습니다." }),
+      returnsBox,
+    ),
   ];
   const passiveBox = el("div", {});
   const kindBox = el("div", { class: "field" });

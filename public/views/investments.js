@@ -4,6 +4,7 @@ import { donut, gapBar, legend } from "../chart.js";
 import { labelOf } from "../core/currency.js";
 import { ZERO, abs, compare, isZero } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
+import { OVERSEAS } from "../core/taxRules.js";
 import {
   backLink,
   card,
@@ -14,6 +15,7 @@ import {
   linkButton,
   money,
   moneyIn,
+  monthDay,
   pageHead,
   percent,
   plainNumber,
@@ -241,7 +243,7 @@ function itemsCard({ classes }, accounts, base) {
 
 /* ── 주문안 ─────────────────────────────────────────────────── */
 
-function planCard({ level, plan }, accounts, base) {
+function planCard({ level, plan, nextYearSale }, accounts, base) {
   if (plan === null) return null;
   const steps = planSteps(plan, accounts, base);
   if (steps.length === 0) return null;
@@ -250,16 +252,33 @@ function planCard({ level, plan }, accounts, base) {
     class: "hint",
     text: "1주(금은 1g) 단위로 계산하며, 수수료와 세금은 금액에서 빼지 않았습니다. 실제 체결 가격에 따라 달라질 수 있습니다.",
   });
-  if (level === "warning") return card(titleWithHelp("리밸런싱 주문안", "리밸런싱"), steps, note);
+  const deferral =
+    nextYearSale &&
+    el("p", {
+      class: "notice",
+      text:
+        `해외주식을 올해 팔면 세금이 약 ${money(nextYearSale.tax)} 생깁니다. 급하지 않으면 미국 현지 ` +
+        `${monthDay(nextYearSale.lastSale.date)}이 지난 뒤에 파세요. 내년 손익이 되어 공제 ${money(OVERSEAS.deduction)}을 새로 쓸 수 있습니다.`,
+    });
+  const placement = PLACEMENT_TEXT[plan.placement] && el("p", { class: "hint", text: PLACEMENT_TEXT[plan.placement] });
+  if (level === "warning") return card(titleWithHelp("리밸런싱 주문안", "리밸런싱"), steps, deferral, placement, note);
   // 아직 거래할 때가 아니면 접어 둔다.
   return el(
     "details",
     { class: "card" },
     el("summary", { text: "지금 목표 비중에 맞춘다면" }),
     steps,
+    deferral,
+    placement,
     note,
   );
 }
+
+const PLACEMENT_TEXT = {
+  placed: "ISA와 연금 계좌에는 세금을 많이 아끼는 자산부터 담도록 나누었습니다. 순서는 절세 메뉴에서 볼 수 있습니다.",
+  costly: "ISA에 더 유리한 자산이 일반 계좌에 있지만, 옮기려고 팔면 지금 낼 세금이 많이 늘어 그대로 두었습니다.",
+  unknown: "팔 때의 세금을 모르는 종목이 있어, ISA에 더 유리한 자산으로 바꾸는 매매는 넣지 않았습니다.",
+};
 
 function planSteps(plan, accounts, base) {
   const nameOf = (id) => accounts.get(id).name;

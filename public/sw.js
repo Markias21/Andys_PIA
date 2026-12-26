@@ -34,6 +34,7 @@ const PRECACHE = [
   "./core/errors.js",
   "./core/investments.js",
   "./core/orderPlan.js",
+  "./core/placement.js",
   "./core/rebalance.js",
   "./core/rebuys.js",
   "./core/snapshot.js",

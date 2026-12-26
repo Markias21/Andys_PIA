@@ -5,10 +5,12 @@
  * 그 자산이 든 계좌와 투자의 합계도 null 이 된다. 그래야 틀린 비중으로 거래를 권하지 않는다.
  */
 
+import { TAX_SHELTERED_KINDS } from "./accounts.js";
 import { BASE_CURRENCY } from "./currency.js";
 import { koreanDate, newYorkDate } from "./dates.js";
 import { ZERO, compare, dec, divide, isZero, multiply, sum } from "./decimal.js";
 import { buildOrderPlan } from "./orderPlan.js";
+import { guessExpectedReturn, shelterOrder } from "./placement.js";
 import { buildRebalancePlan, holdingValue, roundRatio } from "./rebalance.js";
 import { isAwaitingRebuy, rebuyItems } from "./rebuys.js";
 import { taxStatus } from "./tax.js";
@@ -41,9 +43,10 @@ export function buildSnapshot(rows, rates, today = koreanDate(new Date()), usTod
 
   return {
     accounts,
-    investments: rows.investments.map((investment) =>
-      toInvestment(investment, rows.classes, accounts, tax.rebuys, overseasGain),
-    ),
+    investments: rows.investments.map((row) => {
+      const investment = toInvestment(row, rows.classes, accounts, tax.rebuys, overseasGain);
+      return { ...investment, nextYearSale: nextYearSaleOf(investment, status.overseas) };
+    }),
     tax,
     total: totalOf(holdings),
     missingCurrencies: [
@@ -166,6 +169,8 @@ function toInvestment(row, classRows, accounts, rebuys, overseasGain) {
       id: assetClass.id,
       name: assetClass.name,
       targetRatio: dec(assetClass.target_ratio),
+      expectedReturnChoice: assetClass.expected_return ?? null, // 사용자가 정하지 않았으면 null
+      expectedReturn: assetClass.expected_return ?? guessExpectedReturn(assetClass.name),
       holdings: holdings.filter((holding) => holding.assetClassId === assetClass.id),
     }));
   const undecided = holdings.filter(
@@ -173,7 +178,8 @@ function toInvestment(row, classRows, accounts, rebuys, overseasGain) {
   );
   const total = totalOf([...own.flatMap((assetClass) => assetClass.holdings), ...cashHoldings]);
   const cash = cashStatus(cashHoldings, total, row.cash_limit_pct);
-  const passive = { ...base, classes: own, cash, undecided, total };
+  const accountKinds = new Map(registered.map((account) => [account.id, account.kind]));
+  const passive = { ...base, classes: own, cash, undecided, total, taxOrder: taxOrderOf(own, accountKinds) };
   if (total === null) return { ...passive, level: "unknown", unknownReason: "rate" };
 
   const rebalance = buildRebalancePlan(
@@ -190,13 +196,42 @@ function toInvestment(row, classRows, accounts, rebuys, overseasGain) {
     null;
   if (unknownReason) return { ...passive, classes, level: "unknown", unknownReason };
 
-  const accountKinds = new Map(registered.map((account) => [account.id, account.kind]));
   return {
     ...passive,
     classes,
     level: worstLevel([...classes, cash]),
     plan: compare(total, ZERO) > 0 ? buildOrderPlan(classes, cashHoldings, accountKinds, overseasGain) : null,
   };
+}
+
+/**
+ * 세금을 아끼려면 어느 자산군을 어디에 담아야 하는지. 그런 계좌가 없으면 null.
+ * shelter 는 ISA 와 연금 계좌에 먼저 담을 순서, gold 는 금현물 계좌에서 살 자산군이다.
+ */
+function taxOrderOf(classes, accountKinds) {
+  const kinds = [...accountKinds.values()];
+  const hasShelter = kinds.some((kind) => TAX_SHELTERED_KINDS.has(kind));
+  if (!hasShelter && !kinds.includes("gold")) return null;
+  const isInGold = ({ holdings }) => holdings.some((item) => item.isBuyTarget && accountKinds.get(item.accountId) === "gold");
+  return {
+    shelter: hasShelter
+      ? shelterOrder(classes, accountKinds)
+          .filter(({ assetClass }) => !isInGold(assetClass))
+          .map(({ assetClass: { name, expectedReturn }, isTaxed }) => ({ name, expectedReturn, isTaxed }))
+      : [],
+    gold: classes.filter(isInGold).map(({ name }) => name),
+  };
+}
+
+/**
+ * 12월에 해외주식을 팔아 세금이 생긴다면, 조금 기다려 내년의 공제를 쓸 수 있다.
+ * @returns {{lastSale: {date: string, isConfirmed: boolean}, tax: import("./decimal.js").Dec} | null} tax 는 올해 팔면 낼 세금
+ */
+function nextYearSaleOf({ plan }, { isUrgent, isClosed, lastSale }) {
+  if (!plan || !isUrgent || isClosed) return null;
+  const sales = plan.orders.filter(({ action, currency }) => action === "sell" && currency !== BASE_CURRENCY);
+  const tax = sum(sales.map((order) => order.tax ?? ZERO));
+  return compare(tax, ZERO) > 0 ? { lastSale, tax } : null;
 }
 
 function cashStatus(holdings, total, limit) {

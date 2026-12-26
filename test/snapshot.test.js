@@ -135,6 +135,9 @@ test("목표 비중의 합이 100%가 아니면 저장하지 않는다", () => {
   });
 
   assert.equal(normalizeInvestment(input("33.33", "33.33", "33.34")).classes.length, 3);
+  const returnOf = (expectedReturn) =>
+    normalizeInvestment({ ...input("100"), classes: [{ name: "주식", targetRatio: "100", expectedReturn }] }).classes[0].expectedReturn;
+  assert.deepEqual([returnOf("low"), returnOf(null), returnOf("x")], ["low", null, null]);
   assert.throws(() => normalizeInvestment(input("60", "30")), /100%/);
   assert.throws(() => normalizeInvestment({ ...input("100"), cautionPct: "30" }), /주의 기준/);
   assert.throws(() => normalizeInvestment({ ...input("100"), accountIds: [] }), /계좌를 하나 이상/);
@@ -256,6 +259,36 @@ test("주문안의 세금은 모든 계좌에서 올해 확정한 해외주식 �
   };
   assert.deepEqual(taxOn("2026-12-26"), [["4", "88000"]]); // 40만 원의 22%
   assert.deepEqual(taxOn("2026-12-30"), [["4", "0"]]);
+});
+
+test("12월에 해외주식을 팔아 세금이 생기면 내년에 파는 방법을 알리고, 마감이 지나면 알리지 않는다", () => {
+  const data = rows([
+    holding(1, 1, 10, "10", "600", { currency: "USD", symbol: "VOO", average_cost: "500000" }),
+    holding(2, 1, 11, "1", "1000000"),
+  ]);
+  Object.assign(data.accounts[0], { account_tail: "1111", synced_at: "2026-12-26T00:00:00Z", overseas_gain: 2500000, overseas_gain_year: 2026 });
+  const saleOn = (today) => buildSnapshot(data, new Map([...RATES, ["USD", dec("1000")]]), today).investments[0].nextYearSale;
+  const sale = saleOn("2026-12-26");
+  assert.deepEqual([sale.lastSale.date, sale.tax.toString()], ["2026-12-29", "88000"]);
+  assert.deepEqual([saleOn("2026-11-26"), saleOn("2026-12-30")], [null, null]);
+  data.accounts[0].overseas_gain = 0;
+  assert.equal(saleOn("2026-12-26"), null); // 공제 안이라 세금이 없다
+});
+
+test("세금을 아끼는 계좌에 담을 순서는 사용자가 정한 기대 수익을 먼저 쓰고, 금현물 계좌의 금은 따로 둔다", () => {
+  const data = rows([holding(1, 1, 10, "1", "10000"), holding(2, 1, 11, "1", "10000"), holding(3, 3, 12, "1", "10000")]);
+  data.accounts.push({ id: 3, name: "금현물", broker: "kiwoom", kind: "gold", investment_id: 1 });
+  data.classes.push({ id: 12, investment_id: 1, name: "금", target_ratio: "0" });
+  const order = () => {
+    const { shelter, gold } = buildSnapshot(data, RATES).investments[0].taxOrder;
+    return [shelter.map(({ name }) => name), gold];
+  };
+  assert.deepEqual(order(), [["주식", "채권"], ["금"]]);
+  data.classes[0].expected_return = "low";
+  data.classes[1].expected_return = "high";
+  assert.deepEqual(order(), [["채권", "주식"], ["금"]]);
+  data.accounts = data.accounts.filter(({ kind }) => kind === "general");
+  assert.equal(buildSnapshot(data, RATES).investments[0].taxOrder, null);
 });
 
 test("현금은 단가가 1 이고, 종목은 현재가를 반드시 넣어야 한다", () => {

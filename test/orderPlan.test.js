@@ -94,7 +94,7 @@ test("목표에 맞으면 주문이 없다", () => {
     ["주식", "50", [stock(GENERAL, "ETF", "50", "10000")]],
     ["채권", "50", [stock(GENERAL, "채권", "50", "10000")]],
   ]);
-  assert.deepEqual(plan, { orders: [], exchanges: [], transfers: [], shortages: [], missingTargets: [] });
+  assert.deepEqual(plan, { orders: [], exchanges: [], transfers: [], shortages: [], missingTargets: [], placement: "placed" });
 });
 
 test("다른 계좌에서 판 돈이 있어야 살 수 있으면 옮길 금액과 매수를 함께 알려준다", () => {

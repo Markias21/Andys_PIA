@@ -1,11 +1,12 @@
 /** 절세: 해외주식 공제, ISA 한도, 계좌 배치를 확인하고 세금을 줄이는 매매를 제안한다. */
 
 import { isZero } from "../core/decimal.js";
+import { EXPECTED_RETURNS } from "../core/placement.js";
 import { CHECKED_ON, TAX_SOURCES } from "../core/taxRules.js";
-import { card, el, emptyState, help, linkButton, money, moneyIn, pageHead, quantityIn } from "../ui.js";
+import { card, el, emptyState, help, linkButton, money, moneyIn, monthDay, pageHead, quantityIn } from "../ui.js";
 
 /** @param {{onPlan: (sales: object[]) => void, onCancel: () => void}} handlers 추천대로 팔고 다시 살 종목의 안내를 시작하고 그만둔다. */
-export function taxView({ accounts, tax }, handlers) {
+export function taxView({ accounts, investments, tax }, handlers) {
   if (accounts.length === 0) {
     return emptyState("먼저 계좌를 추가해 주세요", "계좌를 추가하면 세금을 줄이는 방법을 알려 드립니다.", linkButton("#/accounts/new", "계좌 추가"));
   }
@@ -19,6 +20,7 @@ export function taxView({ accounts, tax }, handlers) {
       { class: "stack" },
       tax.rebuys.length > 0 && rebuyCard(tax, handlers),
       tax.overseas.isRelevant && overseasCard(tax, handlers),
+      investments.filter(({ taxOrder }) => taxOrder).map(placementCard),
       tax.isas.map(isaCard),
       tax.isas.length === 0 && noIsaCard(),
       tax.funds.length > 0 && fundsCard(tax),
@@ -42,12 +44,6 @@ const notice = (text) => el("p", { class: "notice", text });
 
 function titleWithHelp(text, term) {
   return el("div", { class: "card__title" }, el("h2", { text }), help(term));
-}
-
-/** "2026-12-29" → "12월 29일" */
-function monthDay(date) {
-  const [, month, day] = date.split("-").map(Number);
-  return `${month}월 ${day}일`;
 }
 
 function fullDate(date) {
@@ -192,15 +188,45 @@ function noIsaCard() {
   );
 }
 
+/** 패시브 투자 하나의 자산군을 세금이 가장 적은 계좌에 나누어 담는 순서. */
+function placementCard({ id, name, plan, taxOrder: { shelter, gold } }) {
+  const labelOf = (code) => EXPECTED_RETURNS.find((item) => item.code === code).label;
+  return card(
+    titleWithHelp(`${name} · 계좌별로 담을 자산`, "계좌별로 담을 자산"),
+    shelter.length > 0 && [
+      el("h3", { text: "ISA와 연금 계좌에 먼저 담을 순서" }),
+      el(
+        "ol",
+        { class: "plain-list" },
+        shelter.map((item) =>
+          el("li", { text: `${item.name} (기대 수익 ${labelOf(item.expectedReturn)}${item.isTaxed ? "" : ", 일반 계좌에서도 세금이 거의 없음"})` }),
+        ),
+      ),
+    ],
+    gold.length > 0 && [
+      el("h3", { text: "금현물 계좌에 담을 자산" }),
+      el("p", { text: `${gold.join(", ")}: 팔아서 얻은 이익에 세금이 없고 종합소득에도 더하지 않습니다. 한도가 있는 ISA를 쓸 필요가 없습니다.` }),
+    ],
+    plan?.placement === "costly" && notice("더 유리하게 옮기려면 일반 계좌에서 팔아야 하는데, 지금 낼 세금이 많이 늘어 주문안에 넣지 않았습니다."),
+    plan?.placement === "unknown" && notice("팔 때의 세금을 모르는 종목이 있어 옮기는 매매를 주문안에 넣지 않았습니다. PC 실행기를 최신 버전으로 켜 두면 확인합니다."),
+    el(
+      "div",
+      { class: "btn-row" },
+      linkButton(`#/investments/${id}`, "주문안 보기", "btn--secondary btn--sm"),
+      shelter.length > 0 && linkButton(`#/investments/${id}/edit`, "기대 수익 바꾸기", "btn--ghost btn--sm"),
+    ),
+  );
+}
+
 function fundsCard({ funds, isas }) {
   return card(
-    titleWithHelp("ISA가 유리한 종목", "과세되는 ETF"),
-    hint("일반 계좌에 있는 이 종목들은 이익과 분배금에 15.4%의 세금이 붙습니다."),
+    titleWithHelp("일반 계좌의 과세되는 ETF", "과세되는 ETF"),
+    hint("이익과 분배금에 15.4%의 세금이 붙습니다. 이자와 배당을 더해 한 해 2,000만 원을 넘으면 종합소득으로 다시 계산합니다."),
     funds.map((fund) =>
       row(fund.name, money(fund.value), `${fund.accountName} · ${fund.tax === null ? "매입가를 몰라 세금을 계산할 수 없음" : `지금 모두 팔면 세금 최대 ${money(fund.tax)}`}`),
     ),
     isas.length > 0 &&
-      notice("앞으로 살 때는 ISA에서 먼저 사세요. 종목을 그대로 옮길 수는 없으므로, 지금 있는 것을 옮기려면 팔아서 ISA에 입금한 뒤 다시 사야 합니다."),
+      notice("기대 수익이 높은 것부터 ISA에 담는 것이 유리합니다. 종목을 그대로 옮길 수는 없으므로, 지금 있는 것을 옮기려면 팔아서 ISA에 입금한 뒤 다시 사야 합니다."),
   );
 }
 
@@ -212,7 +238,7 @@ function planCard() {
     el(
       "ul",
       { class: "plain-list" },
-      el("li", { text: "살 때: 같은 종목이면 ISA와 연금 계좌에서 먼저 삽니다." }),
+      el("li", { text: "담을 곳: 기대 수익이 높고 세금이 붙는 자산은 ISA와 연금 계좌에, 금은 금현물 계좌에 담습니다. 옮기느라 지금 낼 세금이 많이 늘면 옮기지 않습니다." }),
       el("li", { text: "팔 때: 팔 돈이 필요한 계좌 안에서 세금이 적은 종목부터 팝니다. 매도마다 예상 세금을 표시합니다." }),
     ),
   );

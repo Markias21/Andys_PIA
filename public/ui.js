@@ -72,6 +72,12 @@ export function dateTime(value) {
   return dateTimeFormat.format(new Date(value));
 }
 
+/** "2026-12-29" → "12월 29일" */
+export function monthDay(date) {
+  const [, month, day] = date.split("-").map(Number);
+  return `${month}월 ${day}일`;
+}
+
 /** 입력칸에 넣을 값. "60.00" → "60" */
 export function plainNumber(value) {
   const text = String(value);

@@ -69,9 +69,9 @@ export const TAX_SOURCES = [
     url: "https://view.asiae.co.kr/article/2026081915244676925",
   },
   {
-    text: "KRX 금현물: 매매차익에 세금이 없습니다. 실물로 찾을 때는 부가가치세 10%를 냅니다.",
-    title: "한국거래소 금시장 안내",
-    url: "https://regulation.krx.co.kr/contents/RGL/04/04010108/KRX_GOLD_Leaflet_20231226.pdf",
+    text: "KRX 금현물: 매매차익에 양도소득세와 배당소득세가 없고 금융소득 종합과세에도 더하지 않습니다. 실물로 찾을 때는 부가가치세 10%를 냅니다.",
+    title: "한국거래소 금시장의 장점",
+    url: "https://open.krx.co.kr/contents/OPN/01/01050206/OPN01050206.jsp",
   },
   {
     text: "연금저축과 IRP: 합쳐서 한 해 900만 원(연금저축은 600만 원)까지 넣은 돈의 13.2%(소득이 적으면 16.5%)를 돌려받습니다. 12월 31일까지 넣은 돈만 올해 몫입니다.",

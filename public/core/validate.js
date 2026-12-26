@@ -6,6 +6,7 @@ import { koreanDate } from "./dates.js";
 import { ZERO, compare, dec, isDecimal, sum } from "./decimal.js";
 import { ValidationError } from "./errors.js";
 import { isInvestmentKind } from "./investments.js";
+import { isExpectedReturn } from "./placement.js";
 import { roundRatio } from "./rebalance.js";
 
 export const MAX_ASSET_CLASSES = 10;
@@ -101,6 +102,7 @@ export function normalizeInvestment(input) {
     id: row.id ?? null,
     name: text(row?.name, "자산군 이름", CLASS_NAME_LENGTH),
     targetRatio: ratio(row?.targetRatio),
+    expectedReturn: isExpectedReturn(row?.expectedReturn) ? row.expectedReturn : null,
   }));
   if (new Set(classes.map((row) => row.name)).size !== classes.length) {
     throw new ValidationError("자산군 이름은 중복될 수 없습니다.");

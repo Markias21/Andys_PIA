@@ -36,7 +36,7 @@ export const api = {
         order: "id",
       }),
       select("pia_asset_classes", {
-        select: "id,investment_id,name,target_ratio::text",
+        select: "id,investment_id,name,target_ratio::text,expected_return",
         order: "position,id",
       }),
       select("pia_rebuys", {
@@ -135,6 +135,7 @@ export const api = {
         id: row.id,
         name: row.name,
         target_ratio: row.targetRatio,
+        expected_return: row.expectedReturn,
       })),
     });
   },

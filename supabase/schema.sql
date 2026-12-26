@@ -70,6 +70,10 @@ create table if not exists public.pia_asset_classes (
     unique (investment_id, name) deferrable initially deferred
 );
 
+-- 기대 수익. 세금 혜택이 있는 계좌에 무엇을 먼저 담을지 정하는 데만 쓴다. 비어 있으면 앱이 이름으로 짐작한다.
+alter table public.pia_asset_classes add column if not exists expected_return text
+    check (expected_return in ('high', 'normal', 'low'));
+
 -- kind 가 'cash' 면 quantity 는 통화 단위의 금액이고 price 는 1 이다.
 -- 투자에 등록한 계좌의 종목은 자산군(asset_class_id)을 정하거나 투자에서 제외(is_excluded)한다.
 -- 현금은 정하지 않아도 언제나 투자에 들어간다.
@@ -335,7 +339,7 @@ $$;
 -- 남으면 잘못된 리밸런싱으로 이어지기 때문이다. 호출한 사용자의 권한으로 실행되어 RLS 가 적용된다.
 --
 -- p_id 가 null 이면 새로 만든다. p_kind 는 새로 만들 때만 쓴다.
--- p_classes 는 [{"id": 3 또는 null, "name": "주식", "target_ratio": "60"}] 이고 액티브 투자면 비어 있다.
+-- p_classes 는 [{"id": 3 또는 null, "name": "주식", "target_ratio": "60", "expected_return": "high" 또는 null}] 이고 액티브 투자면 비어 있다.
 -- p_account_ids 는 [1, 2] 처럼 등록할 계좌 전부다. 빠진 계좌는 투자에서 빠지고 그 자산의 분류도 비운다.
 drop function if exists public.pia_save_investment(bigint, text, numeric, numeric, jsonb);
 drop function if exists public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb);
@@ -375,12 +379,13 @@ begin
       );
 
     update public.pia_asset_classes a
-    set name = c.item ->> 'name', target_ratio = (c.item ->> 'target_ratio')::numeric, position = c.ord
+    set name = c.item ->> 'name', target_ratio = (c.item ->> 'target_ratio')::numeric, position = c.ord,
+        expected_return = c.item ->> 'expected_return'
     from jsonb_array_elements(p_classes) with ordinality as c (item, ord)
     where a.investment_id = v_id and a.id = (c.item ->> 'id')::bigint;
 
-    insert into public.pia_asset_classes (investment_id, name, target_ratio, position)
-    select v_id, c.item ->> 'name', (c.item ->> 'target_ratio')::numeric, c.ord
+    insert into public.pia_asset_classes (investment_id, name, target_ratio, position, expected_return)
+    select v_id, c.item ->> 'name', (c.item ->> 'target_ratio')::numeric, c.ord, c.item ->> 'expected_return'
     from jsonb_array_elements(p_classes) with ordinality as c (item, ord)
     where c.item ->> 'id' is null;
 
