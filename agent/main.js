@@ -1,5 +1,5 @@
 /**
- * PC 실행기. 켜져 있는 동안 증권사 잔고를 정해진 간격으로 앱에 반영한다. 주문하지 않는다.
+ * PC 실행기. 켜져 있는 동안 증권사 잔고와 거래내역을 정해진 간격으로 앱에 반영한다. 주문하지 않는다.
  *
  * 사용: node agent/main.js (끝내려면 Ctrl+C)
  */
@@ -45,7 +45,8 @@ async function main() {
   const login = await signIn(vault, store);
   await linkAccounts(vault.accounts, { broker: BROKER, store, ask, say: console.log });
 
-  console.log(`\n잔고를 ${SYNC_INTERVAL_MINUTES}분마다 앱에 반영합니다. 이 창을 닫으면 멈춥니다.`);
+  console.log(`\n잔고와 거래내역을 ${SYNC_INTERVAL_MINUTES}분마다 앱에 반영합니다. 이 창을 닫으면 멈춥니다.`);
+  console.log("지난 1년의 거래내역을 처음 받을 때는 계좌마다 1분쯤 걸릴 수 있습니다.");
   for (;;) {
     await syncOnce(vault.accounts, login, store);
     await sleep(SYNC_INTERVAL_MINUTES * 60_000);

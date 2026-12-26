@@ -11,6 +11,7 @@ import { holdingFormView } from "./views/holdingForm.js";
 import { homeView } from "./views/home.js";
 import { investmentFormView } from "./views/investmentForm.js";
 import { investmentDetailView, investmentItemsView, investmentListView } from "./views/investments.js";
+import { transactionsView } from "./views/transactions.js";
 
 const AUTO_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 const UNAUTHORIZED = 401;
@@ -27,12 +28,13 @@ let lastAutoRefresh = 0;
 const accountOf = (id) => find(snapshot.accounts, id);
 const investmentOf = (id) => find(snapshot.investments, id);
 
-/** 주소의 모양 → 화면. 괄호로 잡은 숫자가 순서대로 넘어간다. isForm 은 입력 중에 다시 그리지 않을 화면이다. */
+/** 주소의 모양 → 화면. 괄호로 잡은 숫자가 순서대로 넘어간다. isForm 은 사용하는 중에 다시 그리지 않을 화면이다. */
 const ROUTES = [
   { path: /^$/, view: () => homeView(snapshot) },
   { path: /^accounts$/, view: () => accountListView(snapshot) },
   { path: /^accounts\/new$/, view: () => accountForm(null), isForm: true },
   { path: /^accounts\/(\d+)$/, view: (id) => accountDetailView(accountOf(id), { onRefreshPrices: refreshPrices }) },
+  { path: /^accounts\/(\d+)\/transactions$/, view: (id) => transactions(accountOf(id)), isForm: true },
   { path: /^accounts\/(\d+)\/edit$/, view: (id) => accountForm(accountOf(id)), isForm: true },
   { path: /^accounts\/(\d+)\/holdings\/new$/, view: (id) => holdingForm(accountOf(id), null), isForm: true },
   {
@@ -217,6 +219,12 @@ function accountForm(account) {
         "계좌를 삭제했습니다.",
         "accounts",
       ),
+  });
+}
+
+function transactions(account) {
+  return transactionsView(account, {
+    onLoad: (offset, limit) => api.loadTransactions(account.id, offset, limit),
   });
 }
 

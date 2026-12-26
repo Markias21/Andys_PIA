@@ -71,7 +71,7 @@ test("목록이나 숫자가 빠진 응답을 0 으로 여기지 않는다", asy
   const { options } = fakeKiwoom({ kt00018: [OK], kt00001: [{ ...OK, entr: "", d2_entra: "0" }] });
   const account = await connect(KEYS, options);
 
-  await assert.rejects(account.getStocks(), /잔고 목록/);
+  await assert.rejects(account.getStocks(), /목록/);
   await assert.rejects(account.getDeposit(), /숫자가 아닌/);
 });
 
@@ -99,13 +99,16 @@ test("조회 API 만 부르고, 키는 키움 주소로만 보낸다", async () 
     kt50020: [{ ...OK, tot_entr: "0", net_entr: "0", gold_acnt_evlt_prst: [] }],
     ust21070: [{ ...OK, result_list: [] }],
     ust21160: [{ ...OK, d0_usd_fx_entr: "0.000", d4_usd_fx_entr: "0.000" }],
+    kt00015: [{ ...OK, trst_ovrl_trde_prps_array: [] }],
+    kt50032: [{ ...OK, gold_trde_hist: [] }],
   });
-  const { getBalance, ...account } = await connect(KEYS, options); // getBalance 는 나머지를 묶어 부를 뿐이다.
+  const { getBalance, getTransactions, ...account } = await connect(KEYS, options); // getBalance 는 나머지를 묶어 부를 뿐이다.
+  for (const kind of ["general", "gold"]) await getTransactions(kind, "2026-12-01", "2026-12-26");
   for (const run of Object.values(account)) await run();
 
   assert.deepEqual(
     calls.map((call) => call.id).sort(),
-    ["au10001", "au10002", "ka00001", "kt00001", "kt00018", "kt50020", "ust21070", "ust21160"],
+    ["au10001", "au10002", "ka00001", "kt00001", "kt00015", "kt00018", "kt50020", "kt50032", "ust21070", "ust21160"],
   );
   assert.ok(calls.every((call) => call.url.startsWith("https://api.kiwoom.com/")));
 });
@@ -135,4 +138,27 @@ test("위탁종합은 원화와 달러 잔고를, ISA 는 원화 잔고만 읽�
 
   const isa = await connect(KEYS, fakeKiwoom({ kt00018: [{ ...OK, acnt_evlt_remn_indv_tot: [] }], kt00001: [{ ...OK, entr: "1", d2_entra: "1" }] }).options);
   assert.deepEqual((await isa.getBalance("isa")).map(({ currency }) => currency), ["KRW"]);
+});
+
+test("거래내역에 조회 구분으로 입출금과 매매를 표시하고, 통화에 맞는 금액을 쓴다", async () => {
+  const buy = { trde_dt: "20261201", trde_no: "000000001", rmrk_nm: "장내매수", exct_amt: "000000000100015", trde_amt: "000000000100000", fc_exct_amt: "0.00", fc_trde_amt: "0.00", crnc_cd: "KRW", stk_cd: "A360750", stk_nm: "ETF", trde_qty_jwa_cnt: "4" };
+  const deposit = { ...buy, trde_no: "000000002", rmrk_nm: "이체입금", exct_amt: "000000000500000", stk_cd: "", stk_nm: "", trde_qty_jwa_cnt: "0" };
+  const dollar = { ...buy, trde_no: "000000003", rmrk_nm: "매도", exct_amt: "000000000000000", trde_amt: "000000000000000", fc_exct_amt: "1,085.30", crnc_cd: "USD", stk_cd: "BAC", stk_nm: "뱅크오브아메리카", trde_qty_jwa_cnt: "20" };
+  const exchange = { ...deposit, trde_no: "000000004", rmrk_nm: "환전" };
+  const page = (...rows) => ({ ...OK, trst_ovrl_trde_prps_array: rows });
+  // 전체, 매수, 매도, 입금, 출금 순서로 묻는다.
+  const { options } = fakeKiwoom({
+    kt00015: [page(buy, deposit, dollar, exchange), page(buy), page(dollar), page(deposit), page()],
+  });
+  const rows = await (await connect(KEYS, options)).getTransactions("general", "2026-12-01", "2026-12-26");
+
+  assert.deepEqual(
+    rows.map((row) => [row.date, row.flow, row.symbol, row.currency, row.quantity && String(row.quantity), String(row.amount)]),
+    [
+      ["2026-12-01", "buy", "360750", "KRW", "4", "100015"],
+      ["2026-12-01", "in", "", "KRW", null, "500000"],
+      ["2026-12-01", "sell", "BAC", "USD", "20", "1085.30"],
+      ["2026-12-01", "other", "", "KRW", null, "500000"],
+    ],
+  );
 });

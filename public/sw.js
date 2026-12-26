@@ -35,6 +35,7 @@ const PRECACHE = [
   "./core/rebalance.js",
   "./core/snapshot.js",
   "./core/tokenRetry.js",
+  "./core/transactions.js",
   "./core/validate.js",
   "./glossary.js",
   "./pwa.js",
@@ -47,6 +48,7 @@ const PRECACHE = [
   "./views/home.js",
   "./views/investmentForm.js",
   "./views/investments.js",
+  "./views/transactions.js",
   "./views/trend.js",
   "./icons/icon-192.png",
 ];

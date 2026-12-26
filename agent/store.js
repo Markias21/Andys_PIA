@@ -32,6 +32,10 @@ export const store = {
     await rpc("pia_apply_sync", { p_account_id: accountId, p_updates: updates, p_inserts: inserts });
   },
 
+  async applyTransactions(accountId, from, to, rows) {
+    await rpc("pia_apply_transactions", { p_account_id: accountId, p_from: from, p_to: to, p_rows: rows });
+  },
+
   async reportSyncError(accountId, message) {
     await update("pia_accounts", byId(accountId), { sync_error: message });
   },

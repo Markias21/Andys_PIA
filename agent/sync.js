@@ -1,5 +1,5 @@
 /**
- * 증권사 잔고를 앱의 계좌에 반영한다.
+ * 증권사 잔고와 거래내역을 앱의 계좌에 반영한다.
  *
  * 증권사와 저장소를 직접 부르지 않고 넘겨받은 함수만 쓴다. 어느 증권사인지는 몰라도 된다.
  */
@@ -10,6 +10,11 @@ import { staleSymbols } from "../public/core/snapshot.js";
 
 const NAME_LENGTH = 40; // DB 의 종목 이름 길이 제한
 const EXCHANGE_SUFFIX = /\.[A-Z]$/; // 시세 함수는 나스닥 종목에 거래소 표시를 붙인다 (AAPL.O)
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FIRST_HISTORY_DAYS = 365; // 처음 연결했을 때 받을 거래내역
+const OVERLAP_DAYS = 7; // 결제되면서 바뀔 수 있는 최근 거래는 다시 받는다.
+const REQUEST_DAYS = 90; // 한 번에 묻는 기간
 
 /**
  * 계좌를 차례로 동기화하고 오늘의 평가액을 남긴다. 한 계좌가 실패해도 나머지는 계속한다.
@@ -26,8 +31,7 @@ export async function syncAll(keys, { broker, connect, store, now = new Date() }
       continue;
     }
     try {
-      const balance = await readBalance(key, account.kind, connect);
-      await store.applySync(account.id, await withQuoteSymbols(planSync(account.holdings, balance), store));
+      await syncAccount(key, account, { connect, store, today: koreanDate(now) });
       results.push({ name: account.name, error: null });
     } catch (failure) {
       await store.reportSyncError(account.id, failure.message);
@@ -37,18 +41,43 @@ export async function syncAll(keys, { broker, connect, store, now = new Date() }
   return { results, isRecorded: await recordToday(store, now) };
 }
 
-async function readBalance({ tail, ...keys }, kind, connect) {
+async function syncAccount({ tail, ...keys }, account, { connect, store, today }) {
   const session = await connect(keys);
   try {
     // 키 파일의 이름이 바뀌어 있으면 다른 계좌의 잔고로 덮어쓰게 된다.
     if (!(await session.getAccountNumber()).endsWith(tail)) {
       throw new Error("키 파일 이름의 계좌번호와 실제 계좌가 다릅니다.");
     }
-    return await session.getBalance(kind);
+    const balance = await session.getBalance(account.kind);
+    await store.applySync(account.id, await withQuoteSymbols(planSync(account.holdings, balance), store));
+    await syncTransactions(session, account, store, today);
   } finally {
     // 폐기하지 못한 토큰은 하루 안에 만료된다.
     await session.close().catch(() => {});
   }
+}
+
+/** 기간을 나누어 받는 대로 저장한다. 중간에 실패하면 다음에는 저장한 곳부터 이어서 받는다. */
+async function syncTransactions(session, account, store, today) {
+  let from =
+    account.transactionsThrough === null
+      ? addDays(today, -FIRST_HISTORY_DAYS)
+      : addDays(account.transactionsThrough, -OVERLAP_DAYS);
+  try {
+    while (from <= today) {
+      const end = addDays(from, REQUEST_DAYS - 1);
+      const to = end < today ? end : today;
+      await store.applyTransactions(account.id, from, to, await session.getTransactions(account.kind, from, to));
+      from = addDays(to, 1);
+    }
+  } catch (failure) {
+    throw new Error(`잔고는 반영했지만 거래내역을 가져오지 못했습니다. ${failure.message}`);
+  }
+}
+
+/** @param {string} date "2026-12-26" */
+function addDays(date, days) {
+  return new Date(Date.parse(date) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
 /**

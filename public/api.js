@@ -23,7 +23,7 @@ export const api = {
 
   async loadSnapshot() {
     // NUMERIC 을 JSON 숫자로 받으면 부동소수점을 거치므로 문자열로 바꿔 받는다.
-    const [accounts, holdings, investments, classes, history] = await Promise.all([
+    const [accounts, holdings, investments, classes, history, cashFlows] = await Promise.all([
       select("pia_accounts", { select: "*", order: "id" }),
       select("pia_holdings", {
         select:
@@ -39,10 +39,27 @@ export const api = {
         select: "id,investment_id,name,target_ratio::text",
         order: "position,id",
       }),
-      loadHistory(),
+      optional("pia_daily_history", []),
+      optional("pia_cash_flows", null),
     ]);
     const rates = await loadRates(holdings.map((holding) => holding.currency));
-    return buildSnapshot({ accounts, holdings, investments, classes, history }, rates);
+    return buildSnapshot({ accounts, holdings, investments, classes, history, cashFlows }, rates);
+  },
+
+  /** 거래내역 한 쪽. 최근 것부터 준다. */
+  async loadTransactions(accountId, offset, limit) {
+    const rows = await select("pia_transactions", {
+      select: "date,flow,remark,name,currency,quantity::text,amount::text",
+      account_id: `eq.${accountId}`,
+      order: "date.desc,number.desc,id.desc",
+      limit: String(limit),
+      offset: String(offset),
+    });
+    return rows.map((row) => ({
+      ...row,
+      quantity: row.quantity === null ? null : dec(row.quantity),
+      amount: dec(row.amount),
+    }));
   },
 
   /** 종목 하나의 현재가. 시세가 없으면 null. */
@@ -128,12 +145,12 @@ async function loadRates(currencies) {
   }
 }
 
-/** 추이를 읽지 못해도 현재 자산은 보여야 한다. */
-async function loadHistory() {
+/** 추이나 입출금을 읽지 못해도 현재 자산은 보여야 한다. */
+async function optional(name, fallback) {
   try {
-    return await rpc("pia_daily_history");
+    return await rpc(name);
   } catch {
-    return [];
+    return fallback;
   }
 }
 

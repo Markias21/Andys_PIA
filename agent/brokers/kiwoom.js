@@ -7,7 +7,7 @@
  * 명세: https://openapi.kiwoom.com (주소와 확인한 날짜는 ARCHITECTURE.md 4장)
  */
 
-import { abs, dec } from "../../public/core/decimal.js";
+import { ZERO, abs, dec, isZero } from "../../public/core/decimal.js";
 
 const HOST = "https://api.kiwoom.com";
 const TIMEOUT_MS = 10_000;
@@ -24,6 +24,24 @@ const READS = {
   usStocks: { path: US, id: "ust21070", body: { stex_tp: "", stk_cd: "" } },
   usDeposit: { path: US, id: "ust21160", body: {} },
 };
+
+/** 거래내역. 금현물 계좌만 API 와 항목 이름이 다르다. */
+const LEDGER = {
+  path: DOMESTIC,
+  id: "kt00015",
+  body: { stk_cd: "", crnc_cd: "", gds_tp: "0", frgn_stex_code: "", dmst_stex_tp: "%", qry_sort_tp: "2" },
+  list: "trst_ovrl_trde_prps_array",
+  fields: { date: "trde_dt", number: "trde_no", quantity: "trde_qty_jwa_cnt", amount: "trde_amt" },
+};
+const GOLD_LEDGER = {
+  path: DOMESTIC,
+  id: "kt50032",
+  body: { stk_cd: "" },
+  list: "gold_trde_hist",
+  fields: { date: "deal_dt", number: "deal_no", quantity: "deal_qty", amount: "deal_amt" },
+};
+const ALL_FLOWS = "0";
+const FLOWS = { buy: "4", sell: "5", in: "6", out: "7" }; // 조회 구분(tp)
 
 /**
  * 토큰을 받아 계좌 하나에 연결한다. 다 쓰면 close() 로 토큰을 폐기한다.
@@ -43,7 +61,7 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
     const pages = [];
     let next = {};
     do {
-      if (pages.length === MAX_PAGES) throw new Error("잔고가 너무 길어 끝까지 읽지 못했습니다.");
+      if (pages.length === MAX_PAGES) throw new Error("내용이 너무 길어 끝까지 읽지 못했습니다.");
       await wait(CALL_INTERVAL_MS);
       const { payload: page, headers } = await post(request, path, id, body, {
         authorization: `Bearer ${token}`,
@@ -72,7 +90,7 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
       return pages.flatMap((page) =>
         listOf(page, "acnt_evlt_remn_indv_tot").map((row) => ({
           name: String(row.stk_nm).trim(),
-          symbol: String(row.stk_cd).trim().replace(/^[AJQ](?=[0-9A-Z]{6}$)/, ""),
+          symbol: codeOf(row.stk_cd),
           quantity: numberOf(row.rmnd_qty),
           price: priceOf(row.cur_prc),
         })),
@@ -149,6 +167,45 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
       ];
     },
 
+    /**
+     * 기간 안의 거래내역. 응답만으로는 입금과 출금을 확실히 가릴 수 없어, 구분마다 따로 물어 표시를 붙인다.
+     * 어느 구분에도 없는 거래(환전, 입출고 등)는 other 다.
+     * @param {string} kind 계좌 종류
+     * @param {string} from "2026-01-01" 형식. to 도 같다.
+     */
+    async getTransactions(kind, from, to) {
+      const { list, fields, ...api } = kind === "gold" ? GOLD_LEDGER : LEDGER;
+      const readFlow = async (tp) => {
+        const body = { ...api.body, strt_dt: compactDate(from), end_dt: compactDate(to), tp };
+        return (await read({ ...api, body })).flatMap((page) => listOf(page, list));
+      };
+      const keyOf = (row) => [row[fields.date], row[fields.number], row.rmrk_nm].join("|");
+
+      const rows = await readFlow(ALL_FLOWS);
+      if (rows.length === 0) return [];
+      const flows = new Map();
+      for (const [flow, tp] of Object.entries(FLOWS)) {
+        for (const row of await readFlow(tp)) flows.set(keyOf(row), flow);
+      }
+      return rows.map((row) => {
+        const currency = String(row.crnc_cd ?? "").trim() || "KRW";
+        const [settled, traded] =
+          currency === "KRW" ? [row.exct_amt, row[fields.amount]] : [row.fc_exct_amt, row.fc_trde_amt];
+        const quantity = optionalNumber(row[fields.quantity]);
+        return {
+          date: dashedDate(row[fields.date]),
+          number: String(row[fields.number]).trim(),
+          flow: flows.get(keyOf(row)) ?? "other",
+          remark: String(row.rmrk_nm).trim(),
+          name: String(row.stk_nm ?? "").trim(),
+          symbol: codeOf(row.stk_cd ?? ""),
+          currency,
+          quantity: quantity === null || isZero(quantity) ? null : quantity,
+          amount: amountOf(settled, traded),
+        };
+      });
+    },
+
     async close() {
       await post(request, "/oauth2/revoke", "au10002", { ...credentials, token });
     },
@@ -181,7 +238,7 @@ async function post(request, path, apiId, body, headers = {}) {
 
 /** 목록이 아예 없는 응답은 '보유 종목 없음' 과 다르다. 0 으로 여기지 않고 멈춘다. */
 function listOf(page, key) {
-  if (!Array.isArray(page[key])) throw new Error(`키움 응답에 잔고 목록(${key})이 없습니다.`);
+  if (!Array.isArray(page[key])) throw new Error(`키움 응답에 목록(${key})이 없습니다.`);
   return page[key];
 }
 
@@ -191,6 +248,34 @@ function numberOf(text) {
     throw new Error("키움 응답에 숫자가 아닌 값이 있습니다.");
   }
   return dec(text.trim().replace(/^\+/, ""));
+}
+
+/** 거래내역에는 해당하지 않는 칸이 비어 있고 "56,900" 처럼 쉼표가 들어간 숫자가 있다. */
+function optionalNumber(text) {
+  const plain = String(text ?? "").trim().replaceAll(",", "");
+  return plain === "" ? null : numberOf(plain);
+}
+
+/** 수수료와 세금까지 반영한 정산금액. 아직 정산되지 않아 0 이면 거래금액을 쓴다. */
+function amountOf(settled, traded) {
+  const amount = [settled, traded].map(optionalNumber).find((value) => value !== null && !isZero(value));
+  return amount === undefined ? ZERO : abs(amount);
+}
+
+/** 종목코드 앞에 붙은 상품 구분(A 주식, J ELW, Q ETN)을 뗀다. */
+function codeOf(text) {
+  return String(text).trim().replace(/^[AJQ](?=[0-9A-Z]{6}$)/, "");
+}
+
+/** "2026-12-26" → "20261226" */
+function compactDate(date) {
+  return date.replaceAll("-", "");
+}
+
+function dashedDate(text) {
+  const match = /^(\d{4})(\d{2})(\d{2})$/.exec(text);
+  if (!match) throw new Error("키움 응답에 날짜가 아닌 값이 있습니다.");
+  return match.slice(1).join("-");
 }
 
 /** 현재가의 부호는 전일 대비 등락을 뜻할 뿐이므로 뗀다. */

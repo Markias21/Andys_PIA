@@ -39,6 +39,7 @@ function rows(holdings) {
     ],
     holdings,
     history: [],
+    cashFlows: [],
   };
 }
 

@@ -877,6 +877,10 @@ select {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.trend-profit {
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
 .line-chart {
   margin: 12px 0;
 }

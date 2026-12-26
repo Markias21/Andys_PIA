@@ -39,7 +39,7 @@ function todoCard(snapshot) {
     ...snapshot.accounts
       .filter((account) => account.syncError !== null)
       .map((account) => ({
-        text: `'${account.name}' 계좌의 잔고를 가져오지 못했습니다. 총자산이 실제와 다를 수 있습니다.`,
+        text: `'${account.name}' 계좌를 동기화하지 못했습니다. 눌러서 이유를 확인해 주세요.`,
         href: `#/accounts/${account.id}`,
       })),
     ...snapshot.accounts

@@ -73,6 +73,7 @@ export function accountDetailView(account, { onRefreshPrices }) {
         : account.holdings.map((holding) => holdingRow(holding, account)),
       el("div", { class: "btn-row" }, linkButton(`${base}/holdings/new`, "+ 자산 추가", "btn--secondary")),
     ),
+    account.tail !== null && linkButton(`${base}/transactions`, "거래내역 보기", "btn--secondary btn--block"),
   );
 }
 
@@ -83,8 +84,8 @@ function syncStatus({ tail, syncedAt, syncError }) {
   return el(
     "div",
     {},
-    syncError && el("p", { class: "banner banner--warning", role: "alert", text: `잔고를 가져오지 못했습니다. ${syncError}` }),
-    el("p", { class: "hint", text: `수량과 현금은 PC 실행기가 증권사(끝자리 ${tail})에서 가져옵니다. ${when}` }),
+    syncError && el("p", { class: "banner banner--warning", role: "alert", text: `동기화하지 못했습니다. ${syncError}` }),
+    el("p", { class: "hint", text: `수량, 현금, 거래내역은 PC 실행기가 증권사(끝자리 ${tail})에서 가져옵니다. ${when}` }),
   );
 }
 

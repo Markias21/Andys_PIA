@@ -94,14 +94,15 @@ const ACCOUNTS = [
 
 /** 받은 요청을 기록하는 가짜 저장소. */
 function fakeStore({ accounts = ACCOUNTS, holdings = [], rates = [["KRW", dec("1")], ["USD", dec("1400")]] } = {}) {
-  const log = { applied: [], errors: [], daily: [], linked: [], created: [] };
-  const rows = { accounts, holdings, investments: [], classes: [], history: [] };
+  const log = { transactions: [], applied: [], errors: [], daily: [], linked: [], created: [] };
+  const rows = { accounts, holdings, investments: [], classes: [], history: [], cashFlows: [] };
   return {
     log,
     loadSnapshot: async () => buildSnapshot(rows, new Map(rates)),
     refreshPrices: async () => 0,
     searchAssets: async () => [{ symbol: "AAPL.O", name: "애플" }],
     applySync: async (id, plan) => log.applied.push([id, plain(plan)]),
+    applyTransactions: async (id, from, to, list) => log.transactions.push([id, from, to, list.length]),
     reportSyncError: async (id, message) => log.errors.push([id, message]),
     recordDaily: async (date, list) => log.daily.push([date, list.map(({ id, total }) => [id, String(total)])]),
     linkAccount: async (id, tail) => log.linked.push([id, tail]),
@@ -124,6 +125,10 @@ function fakeBroker(balances) {
         asked.push([tail, kind]);
         if (balances[tail].error) throw new Error(balances[tail].error);
         return balances[tail].balance;
+      },
+      getTransactions: async (kind, from, to) => {
+        if (balances[tail].ledgerError === from) throw new Error("조회 제한");
+        return [{ date: to }];
       },
       close: async () => {
         open -= 1;
@@ -204,4 +209,27 @@ test("연결되지 않은 계좌만 묻고, 앱의 계좌에 잇거나 새로 �
 test("끝 네 자리가 같은 계좌가 둘이면 섞이지 않도록 멈춘다", async () => {
   const store = fakeStore();
   await assert.rejects(linkAccounts([key("1111"), key("1111")], { broker: "kiwoom", store }), /구분할 수 없습니다/);
+});
+
+test("거래내역은 처음에 1년을 나누어 받고, 다음부터는 최근 며칠만 겹쳐 받는다", async () => {
+  const accounts = [ACCOUNTS[0], { ...ACCOUNTS[2], transactions_through: "2026-12-26" }];
+  const store = fakeStore({ accounts });
+  const broker = fakeBroker({ 1111: { balance: [won([])] }, 3333: { balance: [won([])] } });
+  await syncAll([key("1111"), key("3333")], { broker: "kiwoom", connect: broker.connect, store, now: NOW });
+
+  const ranges = store.log.transactions.map(([id, from, to]) => [id, from, to]);
+  assert.deepEqual(ranges[0], [1, "2025-12-27", "2026-03-26"]);
+  assert.deepEqual(ranges[1].slice(1, 2), ["2026-03-27"], "하루도 빠지거나 겹치지 않아야 한다");
+  assert.deepEqual(ranges.filter(([id]) => id === 1).at(-1)[2], "2026-12-27");
+  assert.deepEqual(ranges.filter(([id]) => id === 3), [[3, "2026-12-19", "2026-12-27"]]);
+});
+
+test("거래내역만 실패하면 잔고와 앞서 받은 기간은 남기고 이유를 알린다", async () => {
+  const store = fakeStore({ accounts: [ACCOUNTS[0]] });
+  const broker = fakeBroker({ 1111: { balance: [won([])], ledgerError: "2026-03-27" } });
+  const { results } = await syncAll([key("1111")], { broker: "kiwoom", connect: broker.connect, store, now: NOW });
+  assert.match(results[0].error, /잔고는 반영했지만.*조회 제한/);
+  assert.equal(store.log.applied.length, 1);
+  assert.equal(store.log.transactions.length, 1);
+  assert.equal(broker.openCount(), 0);
 });

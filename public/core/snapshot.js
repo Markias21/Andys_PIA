@@ -14,13 +14,15 @@ const LEVELS = ["ok", "caution", "warning"];
 
 /**
  * @param {{accounts: object[], holdings: object[], investments: object[], classes: object[],
- *          history: [string, number, string][]}} rows
+ *          history: [string, number, string][],
+ *          cashFlows: [string, number, string, string, string, string][] | null}} rows
  *        DB 행. 숫자 컬럼은 십진 문자열이다. history 는 [날짜, 계좌 id, 평가액] 이며 날짜순이다.
+ *        cashFlows 는 [날짜, 계좌 id, 구분, 적요, 통화, 금액] 이고, 읽지 못했으면 null 이다.
  * @param {Map<string, import("./decimal.js").Dec>} rates 통화 1단위당 원화
  */
 export function buildSnapshot(rows, rates) {
   const holdings = rows.holdings.map((row) => toHolding(row, rates));
-  const accounts = rows.accounts.map((row) => toAccount(row, holdings, rows.history));
+  const accounts = rows.accounts.map((row) => toAccount(row, holdings, rows));
   const accountKinds = new Map(accounts.map((account) => [account.id, account.kind]));
 
   return {
@@ -35,7 +37,7 @@ export function buildSnapshot(rows, rates) {
   };
 }
 
-function toAccount(row, holdings, history) {
+function toAccount(row, holdings, { history, cashFlows }) {
   const own = holdings.filter((holding) => holding.accountId === row.id);
   const tail = row.account_tail ?? null;
   const syncedAt = row.synced_at ?? null;
@@ -55,6 +57,12 @@ function toAccount(row, holdings, history) {
     history: history
       .filter(([, accountId]) => accountId === row.id)
       .map(([date, , value]) => ({ date, value: dec(value) })),
+    transactionsThrough: row.transactions_through ?? null,
+    cashFlows:
+      cashFlows &&
+      cashFlows
+        .filter(([, accountId]) => accountId === row.id)
+        .map(([date, , flow, remark, currency, amount]) => ({ date, flow, remark, currency, amount: dec(amount) })),
   };
 }
 

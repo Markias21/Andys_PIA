@@ -21,7 +21,8 @@ create table if not exists public.pia_accounts (
 alter table public.pia_accounts
     add column if not exists account_tail text check (account_tail ~ '^[0-9]{4}$'),
     add column if not exists synced_at    timestamptz,
-    add column if not exists sync_error   text;
+    add column if not exists sync_error   text,
+    add column if not exists transactions_through date; -- 이 날짜까지의 거래내역을 받았다
 create unique index if not exists pia_accounts_one_per_tail
     on public.pia_accounts (user_id, broker, account_tail) where account_tail is not null;
 
@@ -82,6 +83,23 @@ create table if not exists public.pia_daily_snapshots (
     primary key (account_id, date)
 );
 
+-- 증권사에서 받은 거래내역. flow 는 증권사의 조회 구분이고 remark 는 적요 원문이다.
+-- 배당인지 입금인지 같은 분류는 앱이 적요로 판단한다. 기준을 고쳐도 다시 받지 않기 위해서다.
+create table if not exists public.pia_transactions (
+    id         bigint generated always as identity primary key,
+    account_id bigint  not null references public.pia_accounts (id) on delete cascade,
+    date       date    not null,
+    number     text    not null, -- 그날의 거래번호
+    flow       text    not null check (flow in ('buy', 'sell', 'in', 'out', 'other')),
+    remark     text    not null,
+    name       text    not null,
+    symbol     text    not null,
+    currency   text    not null,
+    quantity   numeric,
+    amount     numeric not null check (amount >= 0)
+);
+create index if not exists idx_pia_transactions_account_date on public.pia_transactions (account_id, date);
+
 -- ── 행 수준 보안 ───────────────────────────────────────────────
 -- 브라우저에 실리는 키는 공개되는 값이다. 남의 데이터를 막는 것은 아래 정책뿐이다.
 
@@ -90,6 +108,7 @@ alter table public.pia_investments enable row level security;
 alter table public.pia_asset_classes enable row level security;
 alter table public.pia_holdings enable row level security;
 alter table public.pia_daily_snapshots enable row level security;
+alter table public.pia_transactions enable row level security;
 
 drop policy if exists "own accounts" on public.pia_accounts;
 create policy "own accounts" on public.pia_accounts
@@ -121,6 +140,12 @@ create policy "own holdings" on public.pia_holdings
 
 drop policy if exists "own daily snapshots" on public.pia_daily_snapshots;
 create policy "own daily snapshots" on public.pia_daily_snapshots
+    for all
+    using (exists (select 1 from public.pia_accounts a where a.id = account_id))
+    with check (exists (select 1 from public.pia_accounts a where a.id = account_id));
+
+drop policy if exists "own transactions" on public.pia_transactions;
+create policy "own transactions" on public.pia_transactions
     for all
     using (exists (select 1 from public.pia_accounts a where a.id = account_id))
     with check (exists (select 1 from public.pia_accounts a where a.id = account_id));
@@ -220,6 +245,48 @@ begin
 end;
 $$;
 
+-- 기간 안의 거래내역을 새로 받은 것으로 바꾼다. 최근 거래는 결제되면서 금액이 바뀔 수 있어 겹쳐서 다시 받는다.
+create or replace function public.pia_apply_transactions(p_account_id bigint, p_from date, p_to date, p_rows jsonb)
+returns void
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+    if jsonb_array_length(p_rows) = 0 and exists (
+        select 1 from public.pia_transactions where account_id = p_account_id and date between p_from and p_to
+    ) then
+        raise exception '증권사가 거래내역이 없다고 답해 이미 받은 내역을 지우지 않고 멈췄습니다.';
+    end if;
+
+    update public.pia_accounts set transactions_through = p_to where id = p_account_id;
+    if not found then
+        raise exception '계좌를 찾을 수 없습니다.';
+    end if;
+
+    delete from public.pia_transactions where account_id = p_account_id and date between p_from and p_to;
+    insert into public.pia_transactions
+        (account_id, date, number, flow, remark, name, symbol, currency, quantity, amount)
+    select p_account_id, (r ->> 'date')::date, r ->> 'number', r ->> 'flow', r ->> 'remark', r ->> 'name',
+           r ->> 'symbol', r ->> 'currency', (r ->> 'quantity')::numeric, (r ->> 'amount')::numeric
+    from jsonb_array_elements(p_rows) r;
+end;
+$$;
+
+-- 돈이 들어오고 나간 거래만. [["2026-12-26", 계좌 id, "in", "적요", "KRW", "1000000"], …]
+create or replace function public.pia_cash_flows()
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+    select coalesce(
+        jsonb_agg(jsonb_build_array(date, account_id, flow, remark, currency, amount::text) order by date, id), '[]')
+    from public.pia_transactions
+    where flow in ('in', 'out');
+$$;
+
 -- 자산 추이. [["2026-12-26", 계좌 id, "1000000"], …] 를 날짜순으로 준다.
 -- 행으로 돌려주면 PostgREST 의 한 번에 1000행 제한에 걸려 최근 기록이 잘린다.
 create or replace function public.pia_daily_history()
@@ -238,17 +305,21 @@ $$;
 
 revoke all
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
-       public.pia_daily_snapshots
+       public.pia_daily_snapshots, public.pia_transactions
     from anon;
 revoke execute on function public.pia_apply_sync(bigint, jsonb, jsonb) from public, anon;
 revoke execute on function public.pia_daily_history() from public, anon;
+revoke execute on function public.pia_apply_transactions(bigint, date, date, jsonb) from public, anon;
+revoke execute on function public.pia_cash_flows() from public, anon;
 revoke execute on function public.pia_save_investment(bigint, text, numeric, numeric, jsonb) from public, anon;
 
 grant usage on schema public to authenticated;
 grant select, insert, update, delete
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
-       public.pia_daily_snapshots
+       public.pia_daily_snapshots, public.pia_transactions
     to authenticated;
 grant execute on function public.pia_apply_sync(bigint, jsonb, jsonb) to authenticated;
 grant execute on function public.pia_daily_history() to authenticated;
+grant execute on function public.pia_apply_transactions(bigint, date, date, jsonb) to authenticated;
+grant execute on function public.pia_cash_flows() to authenticated;
 grant execute on function public.pia_save_investment(bigint, text, numeric, numeric, jsonb) to authenticated;
