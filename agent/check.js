@@ -1,13 +1,15 @@
 /**
  * 증권사 연결 확인. 계좌마다 잔고를 조회해 이 화면에만 보여준다.
- * 주문하지 않고, Supabase 에 저장하지 않으며, 파일로 남기지도 않는다.
+ * 주문하지 않고, Supabase 에 저장하지 않으며, 잔고를 파일로 남기지도 않는다.
+ * 암호화하지 않은 키 파일이 있으면 먼저 비밀번호로 암호화한다.
  *
  * 사용: node agent/check.js
  */
 
 import { multiply } from "../public/core/decimal.js";
 import { connect } from "./brokers/kiwoom.js";
-import { KEY_FOLDER, loadKeys, maskAccount } from "./keys.js";
+import { KEY_FOLDER, maskAccount, openKeys } from "./keys.js";
+import { askHidden } from "./prompt.js";
 
 const won = (amount) => `${String(amount).replace(/\B(?=(\d{3})+$)/g, ",")}원`;
 
@@ -20,12 +22,14 @@ try {
 }
 
 async function main() {
-  const accounts = loadKeys();
+  console.log("비밀번호는 입력해도 화면에 보이지 않습니다.");
+  const { accounts, added } = await openKeys(askHidden);
   if (accounts.length === 0) {
     console.log("키 파일이 없습니다. 키움에서 내려받은 파일을 아래 폴더로 옮긴 뒤 다시 실행해 주세요.");
     console.log(KEY_FOLDER);
     return;
   }
+  if (added > 0) console.log(`${added}개 계좌의 키를 암호화하고 원래 파일을 지웠습니다.`);
 
   for (const { label, ...keys } of accounts) {
     console.log(`\n■ 키 파일 ${label}`);

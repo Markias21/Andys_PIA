@@ -7,6 +7,7 @@
 *appkey*.txt
 *appsecret*.txt
 *secretkey*.txt
+*.enc
 *.key
 *.pem
 *.pfx

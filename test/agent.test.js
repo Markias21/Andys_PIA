@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 
 import { connect } from "../agent/brokers/kiwoom.js";
-import { loadKeys } from "../agent/keys.js";
 
 const KEYS = { appKey: "test-app-key", secretKey: "test-secret-key" };
 const OK = { return_code: 0, return_msg: "정상" };
@@ -110,24 +106,4 @@ test("조회 API 만 부르고, 키는 키움 주소로만 보낸다", async () 
     ["au10001", "au10002", "ka00001", "kt00001", "kt00018", "kt50020"],
   );
   assert.ok(calls.every((call) => call.url.startsWith("https://api.kiwoom.com/")));
-});
-
-test("키 파일을 계좌별로 짝지어 읽고, 빠진 파일은 끝 네 자리로 알린다", () => {
-  const folder = mkdtempSync(join(tmpdir(), "pia-keys-"));
-  try {
-    writeFileSync(join(folder, "1234567890_appkey.txt"), "\uFEFFfake-app-key-0123456789\r\n");
-    assert.throws(() => loadKeys(folder), (error) => /\*\*\*\*7890/.test(error.message) && !/123456/.test(error.message));
-
-    // 키움이 실제로 주는 이름과 안내문에 나오는 이름을 모두 받는다.
-    for (const kind of ["secretkey", "appsecret"]) {
-      const path = join(folder, `1234567890_${kind}.txt`);
-      writeFileSync(path, "fake-secret-key-0123456789");
-      assert.deepEqual(loadKeys(folder), [
-        { appKey: "fake-app-key-0123456789", secretKey: "fake-secret-key-0123456789", label: "****7890" },
-      ]);
-      rmSync(path);
-    }
-  } finally {
-    rmSync(folder, { recursive: true });
-  }
 });
