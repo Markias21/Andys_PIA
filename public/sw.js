@@ -34,6 +34,7 @@ const PRECACHE = [
   "./core/orderPlan.js",
   "./core/rebalance.js",
   "./core/snapshot.js",
+  "./core/tokenRetry.js",
   "./core/validate.js",
   "./glossary.js",
   "./pwa.js",

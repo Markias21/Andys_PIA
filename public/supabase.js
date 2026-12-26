@@ -11,6 +11,7 @@
 
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./config.js";
 import { ApiError } from "./core/errors.js";
+import { retryEarlyToken } from "./core/tokenRetry.js";
 
 const SESSION_KEY = "pia.session";
 const REFRESH_MARGIN_SECONDS = 60; // 만료 직전이면 미리 갱신한다.
@@ -179,7 +180,7 @@ async function rest(method, table, query, body, prefer) {
   if (session === null) throw new ApiError(401, "로그인이 필요합니다.");
 
   const search = new URLSearchParams(query).toString();
-  return send(`/rest/v1/${table}${search ? `?${search}` : ""}`, {
+  const options = {
     method,
     headers: {
       apikey: SUPABASE_ANON_KEY,
@@ -188,7 +189,8 @@ async function rest(method, table, query, body, prefer) {
       ...(prefer ? { Prefer: prefer } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  };
+  return retryEarlyToken(() => send(`/rest/v1/${table}${search ? `?${search}` : ""}`, options));
 }
 
 /* ── 공통 요청 처리 ─────────────────────────────────────────── */
