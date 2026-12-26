@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { linkAccounts } from "../agent/link.js";
+import { overseasGainOf } from "../agent/gains.js";
 import { planSync, syncAll } from "../agent/sync.js";
 import { dec } from "../public/core/decimal.js";
 import { buildSnapshot } from "../public/core/snapshot.js";
@@ -42,6 +43,13 @@ test("있던 종목은 수량과 가격을, 현금은 금액을 바꾸고, 새 �
   assert.deepEqual(plain(plan.inserts), [
     { kind: "security", name: "종목 005930", symbol: "005930", currency: "KRW", quantity: "2", price: "70000" },
   ]);
+});
+
+test("증권사의 매입단가를 함께 반영한다", () => {
+  const etf = saved("360750", "1");
+  const costly = (symbol) => ({ ...item(symbol, "1", "100"), averageCost: dec("90") });
+  const { updates, inserts } = planSync([etf], [won([costly("360750"), costly("005930")])]);
+  assert.deepEqual([...updates, ...inserts].map((row) => String(row.average_cost)), ["90", "90"]);
 });
 
 test("일부를 다 팔았으면 지우지 않고 수량만 0 으로 둔다", () => {
@@ -94,13 +102,15 @@ const ACCOUNTS = [
 
 /** 받은 요청을 기록하는 가짜 저장소. */
 function fakeStore({ accounts = ACCOUNTS, holdings = [], rates = [["KRW", dec("1")], ["USD", dec("1400")]] } = {}) {
-  const log = { transactions: [], applied: [], errors: [], daily: [], linked: [], created: [] };
+  const log = { gains: [], transactions: [], applied: [], errors: [], daily: [], linked: [], created: [] };
   const rows = { accounts, holdings, investments: [], classes: [], history: [], cashFlows: [] };
   return {
     log,
     loadSnapshot: async () => buildSnapshot(rows, new Map(rates)),
     refreshPrices: async () => 0,
     searchAssets: async () => [{ symbol: "AAPL.O", name: "애플" }],
+    loadLedger: async () => [],
+    saveOverseasGain: async (id, { year, amount }) => log.gains.push([id, year, String(amount)]),
     applySync: async (id, plan) => log.applied.push([id, plain(plan)]),
     applyTransactions: async (id, from, to, list) => log.transactions.push([id, from, to, list.length]),
     reportSyncError: async (id, message) => log.errors.push([id, message]),
@@ -129,6 +139,10 @@ function fakeBroker(balances) {
       getTransactions: async (kind, from, to) => {
         if (balances[tail].ledgerError === from) throw new Error("조회 제한");
         return [{ date: to }];
+      },
+      getOverseasGains: async () => {
+        if (balances[tail].gainError) throw new Error(balances[tail].gainError);
+        return [{ date: "2026-12-10", symbol: "AAPL", amount: dec("1500") }];
       },
       close: async () => {
         open -= 1;
@@ -236,7 +250,7 @@ test("끝 네 자리가 같은 계좌가 둘이면 섞이지 않도록 멈춘다
 });
 
 test("거래내역은 처음에 1년을 나누어 받고, 다음부터는 최근 며칠만 겹쳐 받는다", async () => {
-  const accounts = [ACCOUNTS[0], { ...ACCOUNTS[2], transactions_through: "2026-12-26" }];
+  const accounts = [ACCOUNTS[0], { ...ACCOUNTS[2], transactions_from: "2025-12-26", transactions_through: "2026-12-26" }];
   const store = fakeStore({ accounts });
   const broker = fakeBroker({ 1111: { balance: [won([])] }, 3333: { balance: [won([])] } });
   await syncAll([key("1111"), key("3333")], { broker: "kiwoom", connect: broker.connect, store, now: NOW });
@@ -246,6 +260,45 @@ test("거래내역은 처음에 1년을 나누어 받고, 다음부터는 최근
   assert.deepEqual(ranges[1].slice(1, 2), ["2026-03-27"], "하루도 빠지거나 겹치지 않아야 한다");
   assert.deepEqual(ranges.filter(([id]) => id === 1).at(-1)[2], "2026-12-27");
   assert.deepEqual(ranges.filter(([id]) => id === 3), [[3, "2026-12-19", "2026-12-27"]]);
+});
+
+test("언제부터 받았는지 모르거나 1년이 안 되면 처음부터 다시 받는다", async () => {
+  for (const transactions_from of [null, "2026-12-19"]) {
+    const store = fakeStore({ accounts: [{ ...ACCOUNTS[2], transactions_from, transactions_through: "2026-12-26" }] });
+    const broker = fakeBroker({ 3333: { balance: [won([])] } });
+    await syncAll([key("3333")], { broker: "kiwoom", connect: broker.connect, store, now: NOW });
+    assert.equal(store.log.transactions[0][1], "2025-12-27");
+  }
+});
+
+test("해외주식 손익은 위탁종합에서만 받고, 실패하면 저장하지 않고 이유를 알린다", async () => {
+  const store = fakeStore();
+  const balance = [won([])];
+  const broker = fakeBroker({ 1111: { balance }, 2222: { balance, gainError: "점검 중" }, 3333: { balance } });
+  const { results } = await syncAll(["1111", "2222", "3333"].map(key), { broker: "kiwoom", connect: broker.connect, store, now: NOW });
+  assert.deepEqual(store.log.gains, [[1, 2026, "1500"]]);
+  assert.match(results[1].error, /손익을 가져오지 못했습니다\. 점검 중/);
+});
+
+test("해외주식 손익은 판 날이 아니라 결제된 날의 해에 넣는다", async () => {
+  const gain = (date, symbol, amount) => ({ date, symbol, amount: dec(amount) });
+  const session = {
+    getOverseasGains: async (since, today) => {
+      assert.deepEqual([since, today], ["2025-12-18", "2026-12-31"]);
+      return [
+        gain("2025-12-30", "A", "1"), // 거래내역의 체결일과 같다. 2026년에 결제됐다.
+        gain("2025-12-31", "B", "10"), // 거래내역의 결제일과 같다. 지난해 것이다.
+        gain("2026-06-01", "C", "100"),
+        gain("2026-12-30", "D", "1000"), // 아직 결제 전이고 내년에 결제된다.
+      ];
+    },
+  };
+  const loadLedger = async () => [
+    { flow: "sell", symbol: "A", tradedOn: "2025-12-30", date: "2026-01-02" },
+    { flow: "sell", symbol: "B", tradedOn: "2025-12-29", date: "2025-12-31" },
+  ];
+  const { year, amount } = await overseasGainOf(session, loadLedger, "2026-12-31");
+  assert.deepEqual([year, String(amount)], [2026, "101"]);
 });
 
 test("거래내역만 실패하면 잔고와 앞서 받은 기간은 남기고 이유를 알린다", async () => {

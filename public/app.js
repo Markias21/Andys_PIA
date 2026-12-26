@@ -13,6 +13,7 @@ import { homeView } from "./views/home.js";
 import { investmentFormView } from "./views/investmentForm.js";
 import { investmentDetailView, investmentItemsView, investmentListView } from "./views/investments.js";
 import { notificationCard } from "./views/notifications.js";
+import { taxView } from "./views/tax.js";
 import { transactionsView } from "./views/transactions.js";
 
 const AUTO_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
@@ -53,6 +54,7 @@ const ROUTES = [
     view: (id) => investmentItemsView(investmentOf(id), { onAssign: assignHolding }),
     isForm: true,
   },
+  { path: /^tax$/, view: () => taxView(snapshot) },
 ];
 
 function find(items, id) {

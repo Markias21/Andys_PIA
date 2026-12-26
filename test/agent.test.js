@@ -101,14 +101,16 @@ test("조회 API 만 부르고, 키는 키움 주소로만 보낸다", async () 
     ust21160: [{ ...OK, d0_usd_fx_entr: "0.000", d4_usd_fx_entr: "0.000" }],
     kt00015: [{ ...OK, trst_ovrl_trde_prps_array: [] }],
     kt50032: [{ ...OK, gold_trde_hist: [] }],
+    ust21530: [{ ...OK, result_list: [] }],
   });
-  const { getBalance, getTransactions, ...account } = await connect(KEYS, options); // getBalance 는 나머지를 묶어 부를 뿐이다.
+  const { getBalance, getTransactions, getOverseasGains, ...account } = await connect(KEYS, options); // getBalance 는 나머지를 묶어 부를 뿐이다.
   for (const kind of ["general", "gold"]) await getTransactions(kind, "2026-12-01", "2026-12-26");
+  await getOverseasGains("2026-12-01", "2026-12-26");
   for (const run of Object.values(account)) await run();
 
   assert.deepEqual(
     calls.map((call) => call.id).sort(),
-    ["au10001", "au10002", "ka00001", "kt00001", "kt00015", "kt00018", "kt50020", "kt50032", "ust21070", "ust21160"],
+    ["au10001", "au10002", "ka00001", "kt00001", "kt00015", "kt00018", "kt50020", "kt50032", "ust21070", "ust21160", "ust21530"],
   );
   assert.ok(calls.every((call) => call.url.startsWith("https://api.kiwoom.com/")));
 });
@@ -161,4 +163,39 @@ test("거래내역에 조회 구분으로 입출금과 매매를 표시하고, �
       ["2026-12-01", null, "other", "", "KRW", null, "500000"],
     ],
   );
+});
+
+test("거래가 없는 기간이라는 오류는 빈 목록으로 보고, 다른 오류와 잔고의 오류는 그대로 알린다", async () => {
+  const empty = { return_code: 20, return_msg: "[2000](501724:관련자료가없습니다)" };
+  const { options } = fakeKiwoom({
+    kt50032: [empty, { return_code: 3, return_msg: "조회 제한" }],
+    ust21530: [empty],
+    kt00018: [empty],
+  });
+  const account = await connect(KEYS, options);
+  assert.deepEqual(await account.getTransactions("gold", "2026-12-01", "2026-12-26"), []);
+  assert.deepEqual(await account.getOverseasGains("2026-12-01", "2026-12-26"), []);
+  await assert.rejects(account.getTransactions("gold", "2026-12-01", "2026-12-26"), /조회 제한/);
+  await assert.rejects(account.getStocks(), /관련자료/);
+});
+
+test("미국 주식의 손익은 원화로 묻고, 매입단가는 없으면 모르는 값으로 둔다", async () => {
+  const { calls, options } = fakeKiwoom({
+    ust21530: [{ ...OK, result_list: [{ sell_dt: "20260611", stk_cd: "TSLA", pl_amt: "-85008.00" }] }],
+    kt00018: [
+      {
+        ...OK,
+        acnt_evlt_remn_indv_tot: [
+          { ...stock("A360750", "3", "24500"), pur_pric: "000000000020000" },
+          { ...stock("A005930", "1", "100"), pur_pric: "000000000000000" },
+          stock("A000660", "1", "100"),
+        ],
+      },
+    ],
+  });
+  const account = await connect(KEYS, options);
+  const [gain] = await account.getOverseasGains("2026-01-01", "2026-12-26");
+  assert.deepEqual([gain.date, gain.symbol, String(gain.amount)], ["2026-06-11", "TSLA", "-85008.00"]);
+  assert.deepEqual(calls.at(-1).body, { fc_krw_tp: "1", strt_dt: "20260101", end_dt: "20261226" });
+  assert.deepEqual((await account.getStocks()).map(({ averageCost }) => averageCost && String(averageCost)), ["20000", null, null]);
 });

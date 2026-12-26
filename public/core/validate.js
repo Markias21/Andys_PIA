@@ -1,7 +1,8 @@
 /** 화면이 보낸 입력값의 검증과 정규화. 숫자는 정밀도를 잃지 않도록 Dec 로 돌려준다. */
 
-import { isAccountKind, isBroker } from "./accounts.js";
+import { isAccountKind, isBroker, isIsaType } from "./accounts.js";
 import { BASE_CURRENCY, isSupportedCurrency, labelOf } from "./currency.js";
+import { koreanDate } from "./dates.js";
 import { ZERO, compare, dec, isDecimal, sum } from "./decimal.js";
 import { ValidationError } from "./errors.js";
 import { isInvestmentKind } from "./investments.js";
@@ -12,6 +13,8 @@ export const DEFAULT_WARNING_PCT = "20";
 export const DEFAULT_CAUTION_PCT = "10";
 export const DEFAULT_CASH_LIMIT_PCT = "5";
 
+const DEFAULT_ISA_TYPE = "general";
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const HUNDRED = dec("100");
 const ONE = dec("1");
 const MAX_THRESHOLD_PCT = dec("1000");
@@ -24,7 +27,18 @@ const SYMBOL_LENGTH = 20;
 export function normalizeAccount(input) {
   if (!isBroker(input?.broker)) throw new ValidationError("증권사를 골라 주세요.");
   if (!isAccountKind(input?.kind)) throw new ValidationError("계좌 종류를 골라 주세요.");
-  return { name: text(input.name, "계좌 이름", NAME_LENGTH), broker: input.broker, kind: input.kind };
+  const base = { name: text(input.name, "계좌 이름", NAME_LENGTH), broker: input.broker, kind: input.kind };
+  if (base.kind !== "isa") return { ...base, openedOn: null, isaType: DEFAULT_ISA_TYPE };
+  if (!isIsaType(input.isaType)) throw new ValidationError("ISA 유형을 골라 주세요.");
+  return { ...base, openedOn: pastDate(input.openedOn, "가입일"), isaType: input.isaType };
+}
+
+/** 비워 둘 수 있는 지난 날짜. */
+function pastDate(value, label) {
+  if (!value) return null;
+  if (!DATE.test(value) || Number.isNaN(Date.parse(value))) throw new ValidationError(`${label}을 날짜로 입력해 주세요.`);
+  if (value > koreanDate(new Date())) throw new ValidationError(`${label}은 오늘보다 늦을 수 없습니다.`);
+  return value;
 }
 
 /**

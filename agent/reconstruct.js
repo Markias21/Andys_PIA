@@ -8,7 +8,7 @@
 import { BASE_CURRENCY } from "../public/core/currency.js";
 import { ZERO, add, compare, dec, isZero, subtract, sum } from "../public/core/decimal.js";
 import { holdingValue } from "../public/core/rebalance.js";
-import { addDays } from "./dates.js";
+import { addDays } from "../public/core/dates.js";
 import { isSameSymbol } from "./symbols.js";
 
 /**

@@ -8,7 +8,8 @@ import { BASE_CURRENCY, labelOf } from "../public/core/currency.js";
 import { ZERO, compare, dec, isZero } from "../public/core/decimal.js";
 import { staleSymbols } from "../public/core/snapshot.js";
 import { confirmPast } from "./confirm.js";
-import { addDays, koreanDate } from "./dates.js";
+import { addDays, koreanDate } from "../public/core/dates.js";
+import { overseasGainOf } from "./gains.js";
 import { balanceOf } from "./reconstruct.js";
 import { isSameSymbol } from "./symbols.js";
 
@@ -57,6 +58,7 @@ async function syncAccount({ tail, ...keys }, account, { connect, store, today }
     const balance = await session.getBalance(account.kind);
     await store.applySync(account.id, await withQuoteSymbols(planSync(account.holdings, balance), store));
     await syncTransactions(session, account, store, today);
+    if (account.kind === "general") await syncOverseasGain(session, account, store, today);
   } finally {
     // 폐기하지 못한 토큰은 하루 안에 만료된다.
     await session.close().catch(() => {});
@@ -65,10 +67,11 @@ async function syncAccount({ tail, ...keys }, account, { connect, store, today }
 
 /** 기간을 나누어 받는 대로 저장한다. 중간에 실패하면 다음에는 저장한 곳부터 이어서 받는다. */
 async function syncTransactions(session, account, store, today) {
-  let from =
-    account.transactionsThrough === null
-      ? addDays(today, -FIRST_HISTORY_DAYS)
-      : addDays(account.transactionsThrough, -OVERLAP_DAYS);
+  const { transactionsFrom, transactionsThrough } = account;
+  const first = addDays(today, -FIRST_HISTORY_DAYS);
+  // 처음부터 받은 적이 없으면 1년치를 받는다.
+  const isNew = transactionsThrough === null || transactionsFrom === null || transactionsFrom > first;
+  let from = isNew ? first : addDays(transactionsThrough, -OVERLAP_DAYS);
   try {
     while (from <= today) {
       const end = addDays(from, REQUEST_DAYS - 1);
@@ -78,6 +81,15 @@ async function syncTransactions(session, account, store, today) {
     }
   } catch (failure) {
     throw new Error(`잔고는 반영했지만 거래내역을 가져오지 못했습니다. ${failure.message}`);
+  }
+}
+
+async function syncOverseasGain(session, account, store, today) {
+  try {
+    const loadLedger = (since) => store.loadLedger(account.id, since);
+    await store.saveOverseasGain(account.id, await overseasGainOf(session, loadLedger, today));
+  } catch (failure) {
+    throw new Error(`잔고와 거래내역은 반영했지만 올해 해외주식 손익을 가져오지 못했습니다. ${failure.message}`);
   }
 }
 
@@ -113,12 +125,13 @@ export function planSync(holdings, balance) {
         owned.find(({ symbol }) => isSameSymbol(symbol, item.symbol)) ??
         owned.find(({ symbol, name }) => symbol === "" && name === item.name);
       const { quantity, price } = item;
+      const cost = { average_cost: item.averageCost };
       if (holding) {
         matched.add(holding.id);
-        updates.push({ id: holding.id, symbol: holding.symbol || item.symbol, quantity, price });
+        updates.push({ id: holding.id, symbol: holding.symbol || item.symbol, quantity, price, ...cost });
       } else {
         const name = item.name.slice(0, NAME_LENGTH);
-        inserts.push({ kind: "security", name, symbol: item.symbol, currency, quantity, price });
+        inserts.push({ kind: "security", name, symbol: item.symbol, currency, quantity, price, ...cost });
       }
     }
     for (const { id, symbol } of held.filter((holding) => !matched.has(holding.id))) {

@@ -4,9 +4,13 @@
 
 import {
   chartUrl,
+  fundUrl,
   goldPageUrl,
+  isDomesticFund,
   isGold,
+  isUntaxed,
   parseChart,
+  parseFundTax,
   parsePage,
   parseQuote,
   parseRate,
@@ -39,9 +43,19 @@ export async function searchAssets(query) {
   return parseSearch(await load(searchUrl(trimmed)));
 }
 
-/** 가져오지 못한 종목은 빠진다. */
+/** 가져오지 못한 종목은 빠진다. is_gain_taxed 는 국내 종목의 매매차익에 세금이 붙는지이고, 모르면 null 이다. */
 export function fetchQuotes(symbols) {
-  return settleAll(symbols, async (symbol) => parseQuote(symbol, await load(quoteUrl(symbol))));
+  return settleAll(symbols, async (symbol) => {
+    const payload = await load(quoteUrl(symbol));
+    return { ...parseQuote(symbol, payload), is_gain_taxed: await loadTaxedness(symbol, payload) };
+  });
+}
+
+async function loadTaxedness(symbol, payload) {
+  if (isUntaxed(symbol, payload)) return false;
+  if (!isDomesticFund(symbol, payload)) return null;
+  // 과세 여부를 받지 못해도 시세는 돌려준다.
+  return load(fundUrl(symbol)).then(parseFundTax, () => null);
 }
 
 /** 가져오지 못한 통화는 빠진다. */

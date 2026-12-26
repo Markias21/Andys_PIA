@@ -19,7 +19,7 @@ const KINDS = new Map([
 let nextId = 0;
 
 function stock(accountId, name, quantity, price, options = {}) {
-  const { currency = "KRW", rate = "1", isBuyTarget = true } = options;
+  const { currency = "KRW", rate = "1", isBuyTarget = true, averageCost = null, isGainTaxed = null } = options;
   return {
     id: ++nextId,
     accountId,
@@ -30,6 +30,8 @@ function stock(accountId, name, quantity, price, options = {}) {
     rate: dec(rate),
     value: holdingValue(quantity, price, rate),
     isBuyTarget,
+    averageCost: averageCost && dec(averageCost),
+    isGainTaxed,
   };
 }
 
@@ -50,6 +52,7 @@ function planOf(rows, cashHoldings = []) {
     positions.map((row, index) => ({ ...row, difference: rebalance[index].difference })),
     cashHoldings,
     KINDS,
+    dec("0"),
   );
 }
 
@@ -259,4 +262,48 @@ test("무작위 상황에서도 계좌의 현금보다 많이 사거나 보유�
     const both = plan.orders.map((order) => order.holdingId);
     assert.equal(new Set(both).size, both.length, "같은 종목을 동시에 사고팔면 안 됩니다.");
   }
+});
+
+/* ── 세금 ───────────────────────────────────────────────────── */
+
+test("같은 계좌 안에서는 평가액이 작아도 세금이 적은 종목부터 팔고, 세금을 모르는 종목은 뒤로 미룬다", () => {
+  const plan = planOf([
+    [
+      "주식",
+      "50",
+      [
+        stock(GENERAL, "모름", "50", "10000"),
+        stock(GENERAL, "이익", "40", "10000", { averageCost: "5000", isGainTaxed: true }),
+        stock(GENERAL, "비과세", "10", "10000", { averageCost: "5000", isGainTaxed: false }),
+      ],
+    ],
+    ["채권", "50", [stock(GENERAL, "채권", "50", "10000")]],
+  ]);
+  const sells = plan.orders.filter(({ action }) => action === "sell");
+  assert.deepEqual(sells.map(({ name, quantity, tax }) => `${name} ${quantity} ${tax}`), ["비과세 10 0", "이익 15 11550"]);
+});
+
+test("살 종목이 없는 ISA 는 세금이 없어도 일반 계좌보다 나중에 판다", () => {
+  const plan = planOf([
+    [
+      "주식",
+      "50",
+      [
+        stock(ISA, "ISA 주식", "50", "10000"),
+        stock(GENERAL, "일반 주식", "50", "10000", { averageCost: "5000", isGainTaxed: true }),
+      ],
+    ],
+    ["금", "50", [stock(GOLD, "금", "50", "10000")]],
+  ]);
+  assert.equal(plan.orders[0].name, "일반 주식");
+});
+
+test("같은 자산군을 여러 계좌에서 살 수 있으면 ISA 에서 먼저 사고, 남은 금액은 일반 계좌에서 산다", () => {
+  const cashHoldings = [cash(GENERAL, "300000"), cash(ISA, "200000")];
+  const plan = planOf(
+    [["주식", "100", [stock(GENERAL, "일반 ETF", "0", "10000"), stock(ISA, "ISA ETF", "0", "10000")]]],
+    cashHoldings,
+  );
+  assert.deepEqual(brief(plan), ["2 buy ISA ETF 20", "1 buy 일반 ETF 30"]);
+  assertNoOverspending(plan, cashHoldings);
 });

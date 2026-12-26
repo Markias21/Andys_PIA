@@ -23,6 +23,15 @@ alter table public.pia_accounts
     add column if not exists synced_at    timestamptz,
     add column if not exists sync_error   text,
     add column if not exists transactions_through date; -- 이 날짜까지의 거래내역을 받았다
+-- 세금 계산에 쓰는 값. transactions_from 부터 transactions_through 까지의 거래내역이 빠짐없이 있다.
+-- opened_on(가입일)과 isa_type 은 ISA 에만 쓰고 사용자가 적는다.
+-- overseas_gain 은 overseas_gain_year 해에 결제된 해외주식 매도의 손익(원)이다.
+alter table public.pia_accounts
+    add column if not exists transactions_from  date,
+    add column if not exists opened_on          date,
+    add column if not exists isa_type           text not null default 'general' check (isa_type in ('general', 'low_income')),
+    add column if not exists overseas_gain      bigint,
+    add column if not exists overseas_gain_year integer;
 create unique index if not exists pia_accounts_one_per_tail
     on public.pia_accounts (user_id, broker, account_tail) where account_tail is not null;
 
@@ -83,6 +92,12 @@ create table if not exists public.pia_holdings (
 );
 
 alter table public.pia_holdings add column if not exists is_excluded boolean not null default false;
+
+-- average_cost 는 1주의 원화 매입단가이고 증권사에서만 온다. is_gain_taxed 는 국내 종목의 매매차익에 세금이 붙는지다.
+-- 모르면 비워 둔다. 0 이나 '없음' 으로 바꾸면 세금을 적게 계산하게 된다.
+alter table public.pia_holdings
+    add column if not exists average_cost  numeric check (average_cost > 0),
+    add column if not exists is_gain_taxed boolean;
 
 -- 자산을 하나씩 투자에 담던 때의 데이터를 옮긴다. 계좌를 투자에서 빼면 분류도 비우므로, 다시 실행해도 되살아나지 않는다.
 update public.pia_accounts a
@@ -354,8 +369,8 @@ $$;
 -- ── 잔고 동기화 ───────────────────────────────────────────────
 -- 실행기가 증권사에서 읽은 잔고를 한 트랜잭션으로 반영한다. 일부만 저장되면 같은 돈이 두 번 계산될 수 있다.
 --
--- p_updates 는 [{"id": 1, "symbol": "360750", "quantity": "3", "price": "24500" 또는 null}].
--- price 가 null 이면 단가를 그대로 둔다. p_inserts 는 pia_holdings 의 열 이름을 쓴 새 자산 목록이다.
+-- p_updates 는 [{"id": 1, "symbol": "360750", "quantity": "3", "price": "24500" 또는 null, "average_cost": "20000"}].
+-- price 가 null 이면 단가를 그대로 둔다. average_cost 는 없으면 모르는 값으로 비운다. p_inserts 는 pia_holdings 의 열 이름을 쓴 새 자산 목록이다.
 create or replace function public.pia_apply_sync(p_account_id bigint, p_updates jsonb, p_inserts jsonb)
 returns void
 language plpgsql
@@ -372,6 +387,7 @@ begin
     set symbol = u ->> 'symbol',
         quantity = (u ->> 'quantity')::numeric,
         price = coalesce((u ->> 'price')::numeric, h.price),
+        average_cost = (u ->> 'average_cost')::numeric,
         price_updated_at = case
             when h.kind = 'cash' or u ->> 'price' is null then h.price_updated_at
             else now()
@@ -379,9 +395,9 @@ begin
     from jsonb_array_elements(p_updates) u
     where h.id = (u ->> 'id')::bigint and h.account_id = p_account_id;
 
-    insert into public.pia_holdings (account_id, kind, name, symbol, currency, quantity, price, price_updated_at)
+    insert into public.pia_holdings (account_id, kind, name, symbol, currency, quantity, price, average_cost, price_updated_at)
     select p_account_id, i ->> 'kind', i ->> 'name', i ->> 'symbol', i ->> 'currency',
-           (i ->> 'quantity')::numeric, (i ->> 'price')::numeric,
+           (i ->> 'quantity')::numeric, (i ->> 'price')::numeric, (i ->> 'average_cost')::numeric,
            case when i ->> 'kind' = 'cash' then null else now() end
     from jsonb_array_elements(p_inserts) i;
 
@@ -404,7 +420,11 @@ begin
         raise exception '증권사가 거래내역이 없다고 답해 이미 받은 내역을 지우지 않고 멈췄습니다.';
     end if;
 
-    update public.pia_accounts set transactions_through = p_to where id = p_account_id;
+    -- 1년치를 다시 받는 중이면 끝나는 날이 앞으로 돌아갈 수 있지만, 이미 받은 뒤의 내역은 그대로 있다.
+    update public.pia_accounts
+    set transactions_from = least(transactions_from, p_from),
+        transactions_through = greatest(transactions_through, p_to)
+    where id = p_account_id;
     if not found then
         raise exception '계좌를 찾을 수 없습니다.';
     end if;

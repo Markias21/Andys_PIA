@@ -76,6 +76,31 @@ export function parseQuote(symbol, payload) {
   };
 }
 
+/* ── 과세 유형 ──────────────────────────────────────────────── */
+
+// 네이버 ETF 응답의 taxationTypeCode. 키움 명세(ka40004)의 과세유형과 같은 순서이고,
+// 1(KODEX 200)과 2(TIGER 미국S&P500, KODEX 국고채3년)는 실제 응답으로 확인했다.
+const IS_GAIN_TAXED = new Map([["1", false], ["2", true], ["5", true]]);
+
+/** 과세 여부를 따로 물어야 하는 국내 상장 ETF 인지. */
+export function isDomesticFund(symbol, payload) {
+  return DOMESTIC_CODE.test(symbol) && payload?.stockEndType === "etf";
+}
+
+export function fundUrl(symbol) {
+  return `https://m.stock.naver.com/api/stock/${symbol}/etfAnalysis`;
+}
+
+/** 매매차익에 배당소득세가 붙는지. 모르는 유형이면 null. */
+export function parseFundTax(payload) {
+  return IS_GAIN_TAXED.get(payload?.taxationTypeCode) ?? null;
+}
+
+/** ETF 가 아닌 국내 종목. 상장주식과 금현물은 소액 투자자의 매매차익에 세금이 없다. 해외 종목은 통화로 가린다. */
+export function isUntaxed(symbol, payload) {
+  return GOLD_CODE.test(symbol) || (DOMESTIC_CODE.test(symbol) && payload?.stockEndType === "stock");
+}
+
 /* ── 지난 종가와 환율 ───────────────────────────────────────── */
 
 export function isGold(symbol) {

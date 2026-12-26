@@ -2,6 +2,7 @@
 
 import { api } from "../public/api.js";
 import { dec } from "../public/core/decimal.js";
+import { roundMoney } from "../public/core/rebalance.js";
 import { fetchCloses, fetchPastRates } from "../public/quotes.js";
 import { callFunction, currentUser, insert, rpc, select, signIn, update } from "../public/supabase.js";
 
@@ -39,6 +40,13 @@ export const store = {
   async applyTransactions(accountId, from, to, transactions) {
     const rows = transactions.map(({ tradedOn, ...row }) => ({ ...row, traded_on: tradedOn }));
     await rpc("pia_apply_transactions", { p_account_id: accountId, p_from: from, p_to: to, p_rows: rows });
+  },
+
+  async saveOverseasGain(accountId, { year, amount }) {
+    await update("pia_accounts", byId(accountId), {
+      overseas_gain_year: year,
+      overseas_gain: roundMoney(amount),
+    });
   },
 
   async reportSyncError(accountId, message) {

@@ -1,7 +1,7 @@
 /** 투자: 목록과 상세. 패시브는 비중과 계좌별 주문안을, 액티브는 추이와 보유 종목을 보여준다. */
 
 import { donut, gapBar, legend } from "../chart.js";
-import { isZero } from "../core/decimal.js";
+import { ZERO, abs, compare, isZero } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
 import {
   backLink,
@@ -240,7 +240,7 @@ function planCard({ level, plan }, accounts, base) {
 
   const note = el("p", {
     class: "hint",
-    text: "1주(금은 1g) 단위로 계산하며 수수료와 세금은 포함하지 않았습니다. 실제 체결 가격에 따라 달라질 수 있습니다.",
+    text: "1주(금은 1g) 단위로 계산하며, 수수료와 세금은 금액에서 빼지 않았습니다. 실제 체결 가격에 따라 달라질 수 있습니다.",
   });
   if (level === "warning") return card(titleWithHelp("리밸런싱 주문안", "리밸런싱"), steps, note);
   // 아직 거래할 때가 아니면 접어 둔다.
@@ -309,8 +309,15 @@ function orderRow(order, account) {
       { class: "row__value" },
       quantityIn(order.quantity, account.kind),
       el("span", { class: "row__meta", text: `약 ${moneyIn(order.amount, order.currency)}` }),
+      !isBuy && el("span", { class: "row__meta", text: saleTaxText(order.tax) }),
     ),
   );
+}
+
+function saleTaxText(tax) {
+  if (tax === null) return "세금 계산 불가 (매입가 등을 모름)";
+  if (isZero(tax)) return "지금 내는 세금 없음";
+  return compare(tax, ZERO) > 0 ? `예상 세금 최대 ${money(tax)}` : `올해 세금 ${money(abs(tax))} 감소`;
 }
 
 /* ── 자산군 정하기 ──────────────────────────────────────────── */

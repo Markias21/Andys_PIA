@@ -55,6 +55,7 @@ function todoCard(snapshot) {
         text: `'${investment.name}'의 비중이나 현금이 기준을 벗어났습니다. 리밸런싱이 필요합니다.`,
         href: `#/investments/${investment.id}`,
       })),
+    ...taxTodos(snapshot.tax),
     ...snapshot.investments
       .filter((investment) => investment.undecided.length > 0)
       .map((investment) => ({
@@ -79,6 +80,15 @@ function todoCard(snapshot) {
     "할 일",
     todos.map(({ text, href }) => el(href ? "a" : "p", { class: "todo", href, text })),
   );
+}
+
+/** 해외주식의 절세 매매는 그해 안에만 할 수 있으므로 마감이 가까운 12월에만 알린다. */
+function taxTodos({ overseas: { proposal, isUrgent, lastSale } }) {
+  if (proposal === null || !isUrgent) return [];
+  const [, month, day] = lastSale.date.split("-").map(Number);
+  return [
+    { text: `${month}월 ${day}일까지 해외주식을 팔면 세금을 약 ${money(proposal.saving)} 줄일 수 있습니다.`, href: "#/tax" },
+  ];
 }
 
 function investmentsCard(investments) {

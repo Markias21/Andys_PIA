@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { dec } from "../public/core/decimal.js";
 import { buildSnapshot, mergeHoldings, staleSymbols, totalHistory } from "../public/core/snapshot.js";
-import { normalizeHolding, normalizeInvestment } from "../public/core/validate.js";
+import { normalizeAccount, normalizeHolding, normalizeInvestment } from "../public/core/validate.js";
 
 const RATES = new Map([["KRW", dec("1")]]);
 
@@ -108,16 +108,18 @@ test("자산이 없는 투자는 경고하지 않는다", () => {
 
 test("오래된 시세만 다시 받고, 코드가 없는 종목은 건드리지 않는다", () => {
   const now = Date.parse("2026-12-25T12:00:00Z");
+  const known = { price_updated_at: "2026-12-25T11:55:00Z", is_gain_taxed: false };
   const snapshot = buildSnapshot(
     rows([
-      holding(1, 1, 10, "1", "1", { symbol: "005930", price_updated_at: "2026-12-25T11:55:00Z" }),
+      holding(1, 1, 10, "1", "1", { symbol: "005930", ...known }),
+      holding(5, 1, 10, "1", "1", { symbol: "069500", ...known, is_gain_taxed: null }),
       holding(2, 1, 10, "1", "1", { symbol: "360750", price_updated_at: "2026-12-25T11:00:00Z" }),
       holding(3, 2, 10, "1", "1", { symbol: "360750", price_updated_at: "2026-12-25T11:00:00Z" }),
       holding(4, 1, 10, "1", "1"),
     ]),
     RATES,
   );
-  assert.deepEqual(staleSymbols(snapshot, now), ["360750"]);
+  assert.deepEqual(staleSymbols(snapshot, now), ["069500", "360750"], "과세 여부를 모르는 종목도 다시 받는다");
 });
 
 test("목표 비중의 합이 100%가 아니면 저장하지 않는다", () => {
@@ -229,6 +231,29 @@ test("액티브 투자는 등록한 계좌의 합계만 보고 비중을 판정�
   const [investment] = buildSnapshot(input, RATES).investments;
   assert.equal(investment.total.toString(), "400");
   assert.deepEqual([investment.level, investment.plan, investment.undecided], ["ok", null, []]);
+});
+
+test("ISA 만 가입일과 유형을 받고, 앞으로의 날짜는 거부한다", () => {
+  const input = { name: "ISA", broker: "kiwoom", kind: "isa", openedOn: "2026-12-01", isaType: "low_income" };
+  assert.deepEqual(normalizeAccount(input), input);
+  assert.equal(normalizeAccount({ ...input, openedOn: "" }).openedOn, null);
+  assert.deepEqual(normalizeAccount({ ...input, kind: "gold" }), { ...input, kind: "gold", openedOn: null, isaType: "general" });
+  assert.throws(() => normalizeAccount({ ...input, openedOn: "2999-01-01" }), /오늘보다/);
+  assert.throws(() => normalizeAccount({ ...input, isaType: "x" }), /ISA 유형/);
+});
+
+test("주문안의 세금은 모든 계좌에서 올해 확정한 해외주식 손익을 이어서 계산하고, 마감 뒤에는 새로 센다", () => {
+  const data = rows([
+    holding(1, 1, 10, "10", "600", { currency: "USD", symbol: "VOO", average_cost: "500000" }),
+    holding(2, 1, 11, "1", "1000000"),
+  ]);
+  Object.assign(data.accounts[0], { account_tail: "1111", synced_at: "2026-12-26T00:00:00Z", overseas_gain: 2500000, overseas_gain_year: 2026 });
+  const taxOn = (today) => {
+    const { investments } = buildSnapshot(data, new Map([...RATES, ["USD", dec("1000")]]), today);
+    return investments[0].plan.orders.filter(({ action }) => action === "sell").map(({ quantity, tax }) => [String(quantity), String(tax)]);
+  };
+  assert.deepEqual(taxOn("2026-12-26"), [["4", "88000"]]); // 40만 원의 22%
+  assert.deepEqual(taxOn("2026-12-30"), [["4", "0"]]);
 });
 
 test("현금은 단가가 1 이고, 종목은 현재가를 반드시 넣어야 한다", () => {

@@ -1,7 +1,7 @@
 /** 실행기가 꺼져 있던 날의 추정값을 거래내역과 그날의 종가로 계산한 값으로 바꾼다. */
 
 import { BASE_CURRENCY } from "../public/core/currency.js";
-import { addDays } from "./dates.js";
+import { addDays } from "../public/core/dates.js";
 import { PRICE_LOOKBACK_DAYS, balancesBetween, gapsOf, valueOn } from "./reconstruct.js";
 
 /** @returns {Promise<number>} 확정한 날의 수. 계좌마다 따로 센다. */

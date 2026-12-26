@@ -28,7 +28,7 @@ export const api = {
       select("pia_holdings", {
         select:
           "id,account_id,asset_class_id,is_buy_target,is_excluded,kind,name,symbol,currency," +
-          "quantity::text,price::text,price_updated_at",
+          "quantity::text,price::text,price_updated_at,average_cost::text,is_gain_taxed",
         order: "kind.desc,id",
       }),
       select("pia_investments", {
@@ -77,7 +77,7 @@ export const api = {
         update(
           "pia_holdings",
           { symbol: `eq.${quote.symbol}`, currency: `eq.${quote.currency}` },
-          { price: quote.price, price_updated_at: now },
+          { price: quote.price, price_updated_at: now, ...taxednessOf(quote) },
         ),
       ),
     );
@@ -85,7 +85,8 @@ export const api = {
   },
 
   async saveAccount(id, input) {
-    const row = normalizeAccount(input);
+    const { openedOn, isaType, ...account } = normalizeAccount(input);
+    const row = { ...account, opened_on: openedOn, isa_type: isaType };
     const [saved] = id ? await update("pia_accounts", byId(id), row) : await insert("pia_accounts", [row]);
     return found(saved).id;
   },
@@ -138,6 +139,11 @@ export const api = {
     await remove("pia_investments", byId(id));
   },
 };
+
+/** 과세 여부를 모르는 응답이면 이미 저장한 값을 지우지 않는다. */
+function taxednessOf({ is_gain_taxed: isGainTaxed = null }) {
+  return isGainTaxed === null ? {} : { is_gain_taxed: isGainTaxed };
+}
 
 /** 환율 조회가 실패해도 화면은 떠야 한다. 빠진 통화는 자산 현황이 '알 수 없음' 으로 다룬다. */
 async function loadRates(currencies) {

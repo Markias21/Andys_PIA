@@ -649,7 +649,8 @@ select:focus {
   margin-top: 14px;
 }
 
-.group + .group {
+.group + .group,
+.row + .group {
   margin-top: 20px;
 }
 
@@ -954,4 +955,22 @@ select {
 }
 .trend-table :is(th, td):last-child {
   text-align: right;
+}
+
+/* 절세 */
+.plain-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.plain-list li + li {
+  margin-top: 8px;
+}
+
+.source {
+  font-size: 13px;
+}
+
+.source a {
+  text-decoration: underline;
 }

@@ -11,7 +11,10 @@ import {
   chartUrl,
   goldPageUrl,
   isDate,
+  isDomesticFund,
+  isUntaxed,
   parseChart,
+  parseFundTax,
   parsePage,
   parseQuote,
   parseRate,
@@ -154,4 +157,12 @@ test("금과 환율의 지난 값은 한 쪽씩 읽고, 숫자가 아니면 오�
   assert.deepEqual(parsePage(rows), [["2026-12-24", "157540"], ["2026-12-23", "1338.50"]]);
   assert.throws(() => parsePage([{ localTradedAt: "2026-12-24", closePrice: "-" }]), /숫자가 아닌/);
   assert.ok(isDate("2026-12-26") && !isDate("20261226") && !isDate(null));
+});
+
+test("국내 ETF 만 과세 유형을 따로 묻고, 모르는 유형은 비워 둔다", () => {
+  assert.deepEqual([isDomesticFund("360750", { stockEndType: "etf" }), isDomesticFund("VOO", { stockEndType: "etf" })], [true, false]);
+  assert.deepEqual(["1", "2", "3", undefined].map((taxationTypeCode) => parseFundTax({ taxationTypeCode })), [false, true, null, null]);
+  assert.equal(isUntaxed("005930", { stockEndType: "stock" }), true);
+  assert.equal(isUntaxed("M04020000", {}), true);
+  assert.equal(isUntaxed("580001", { stockEndType: "etn" }), false);
 });

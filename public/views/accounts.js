@@ -1,6 +1,6 @@
 /** 계좌: 목록, 상세, 계좌 입력. */
 
-import { ACCOUNT_KINDS, BROKERS, describeAccount } from "../core/accounts.js";
+import { ACCOUNT_KINDS, BROKERS, ISA_TYPES, describeAccount } from "../core/accounts.js";
 import {
   backLink,
   card,
@@ -122,7 +122,19 @@ export function accountFormView(account, { onSubmit, onDelete }) {
     required: true,
   });
   const broker = selectInput(BROKERS, account?.broker);
-  const kind = selectInput(ACCOUNT_KINDS, account?.kind);
+  const openedOn = el("input", { type: "date", value: account?.openedOn ?? "" });
+  const isaType = selectInput(ISA_TYPES, account?.isaType);
+  const isaFields = el(
+    "div",
+    {},
+    field("가입일", openedOn, { hint: "비워 두어도 됩니다. 입력하면 절세 메뉴에서 남은 납입 한도를 계산합니다." }),
+    field("ISA 유형", isaType, { term: "ISA", hint: "모르면 일반형으로 두세요. 증권사 앱의 계좌 정보에서 확인할 수 있습니다." }),
+  );
+  const showIsaFields = () => {
+    isaFields.hidden = kind.value !== "isa";
+  };
+  const kind = selectInput(ACCOUNT_KINDS, account?.kind, { onchange: showIsaFields });
+  showIsaFields();
   const cancelHref = account ? `#/accounts/${account.id}` : "#/accounts";
 
   return el(
@@ -136,11 +148,19 @@ export function accountFormView(account, { onSubmit, onDelete }) {
         {
           submitText: "저장",
           cancelHref,
-          onSubmit: () => onSubmit({ name: name.value, broker: broker.value, kind: kind.value }),
+          onSubmit: () =>
+            onSubmit({
+              name: name.value,
+              broker: broker.value,
+              kind: kind.value,
+              openedOn: openedOn.value,
+              isaType: isaType.value,
+            }),
         },
         field("계좌 이름", name, { hint: "알아보기 쉬운 별칭을 적어 주세요. 계좌번호는 적지 않아도 됩니다." }),
         field("증권사", broker),
         field("계좌 종류", kind),
+        isaFields,
       ),
     ),
     account &&

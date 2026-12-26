@@ -5,9 +5,12 @@
  * 그 자산이 든 계좌와 투자의 합계도 null 이 된다. 그래야 틀린 비중으로 거래를 권하지 않는다.
  */
 
+import { BASE_CURRENCY } from "./currency.js";
+import { koreanDate } from "./dates.js";
 import { ZERO, compare, dec, divide, isZero, multiply, sum } from "./decimal.js";
 import { buildOrderPlan } from "./orderPlan.js";
 import { buildRebalancePlan, holdingValue, roundRatio } from "./rebalance.js";
+import { taxStatus } from "./tax.js";
 
 const STALE_PRICE_MS = 10 * 60 * 1000;
 const LEVELS = ["ok", "caution", "warning"];
@@ -21,16 +24,21 @@ const RATIO_SCALE = 2;
  *        DB 행. 숫자 컬럼은 십진 문자열이다. history 는 [날짜, 계좌 id, 평가액, 추정 여부] 이며 날짜순이다.
  *        cashFlows 는 [날짜, 계좌 id, 구분, 적요, 통화, 금액] 이고, 읽지 못했으면 null 이다.
  * @param {Map<string, import("./decimal.js").Dec>} rates 통화 1단위당 원화
+ * @param {string} today 한국 날짜. 세금은 해마다 새로 계산한다.
  */
-export function buildSnapshot(rows, rates) {
+export function buildSnapshot(rows, rates, today = koreanDate(new Date())) {
   const holdings = rows.holdings.map((row) => toHolding(row, rates));
   const accounts = rows.accounts.map((row) => toAccount(row, holdings, rows));
+  const tax = taxStatus(accounts, today);
+  // 올해분이 마감된 뒤에 팔면 내년의 손익이 되므로 처음부터 센다.
+  const overseasGain = tax.overseas.isClosed ? ZERO : tax.overseas.gain;
 
   return {
     accounts,
     investments: rows.investments.map((investment) =>
-      toInvestment(investment, rows.classes, accounts),
+      toInvestment(investment, rows.classes, accounts, overseasGain),
     ),
+    tax,
     total: totalOf(holdings),
     missingCurrencies: [
       ...new Set(holdings.filter((item) => item.value === null).map((item) => item.currency)),
@@ -50,16 +58,21 @@ function toAccount(row, holdings, { history, cashFlows }) {
     broker: row.broker,
     kind: row.kind,
     investmentId: row.investment_id,
+    // ISA 만 쓰는 값. 가입일은 사용자가 적어야 안다.
+    openedOn: row.opened_on ?? null,
+    isaType: row.isa_type ?? "general",
     // 실행기와 연동한 계좌만 값이 있다.
     tail,
     syncedAt,
     syncError: row.sync_error ?? null,
+    overseasGain: (row.overseas_gain ?? null) === null ? null : { year: row.overseas_gain_year, amount: dec(row.overseas_gain) },
     holdings: own,
     total: isUnknown ? null : totalOf(own),
     cash: isUnknown ? null : totalOf(own.filter(isCash)),
     history: history
       .filter(([, accountId]) => accountId === row.id)
       .map(([date, , value, isEstimate]) => ({ date, value: dec(value), isEstimate })),
+    transactionsFrom: row.transactions_from ?? null,
     transactionsThrough: row.transactions_through ?? null,
     cashFlows:
       cashFlows &&
@@ -87,6 +100,8 @@ function toHolding(row, rates) {
     quantity,
     price,
     rate,
+    averageCost: (row.average_cost ?? null) === null ? null : dec(row.average_cost),
+    isGainTaxed: row.is_gain_taxed ?? null,
     value: rate === null ? null : holdingValue(quantity, price, rate),
   };
 }
@@ -115,7 +130,7 @@ function totalOf(holdings) {
  * - "targets": 목표 비중의 합이 100% 가 아니다 (현금을 자산군으로 두던 투자를 옮긴 직후)
  * - "undecided": 자산군을 정하지 않은 종목이 있다
  */
-function toInvestment(row, classRows, accounts) {
+function toInvestment(row, classRows, accounts, overseasGain) {
   const registered = accounts.filter((account) => account.investmentId === row.id);
   const base = {
     id: row.id,
@@ -172,7 +187,7 @@ function toInvestment(row, classRows, accounts) {
     ...passive,
     classes,
     level: worstLevel([...classes, cash]),
-    plan: compare(total, ZERO) > 0 ? buildOrderPlan(classes, cashHoldings, accountKinds) : null,
+    plan: compare(total, ZERO) > 0 ? buildOrderPlan(classes, cashHoldings, accountKinds, overseasGain) : null,
   };
 }
 
@@ -229,10 +244,15 @@ function worstLevel(classes) {
   return LEVELS[Math.max(0, ...classes.map((item) => LEVELS.indexOf(item.alertLevel)))];
 }
 
-/** 시세를 다시 받아올 종목 코드. 코드가 없는 종목은 직접 입력한 값을 그대로 쓴다. */
+/**
+ * 시세를 다시 받아올 종목 코드. 코드가 없는 종목은 직접 입력한 값을 그대로 쓴다.
+ * 국내 종목의 과세 여부도 시세와 함께 오므로, 아직 모르는 종목은 오래되지 않았어도 다시 받는다.
+ */
 export function staleSymbols(snapshot, now = Date.now(), maxAgeMs = STALE_PRICE_MS) {
-  const isStale = ({ priceUpdatedAt }) =>
-    priceUpdatedAt === null || now - Date.parse(priceUpdatedAt) > maxAgeMs;
+  const isStale = ({ priceUpdatedAt, currency, isGainTaxed }) =>
+    priceUpdatedAt === null ||
+    (currency === BASE_CURRENCY && isGainTaxed === null) ||
+    now - Date.parse(priceUpdatedAt) > maxAgeMs;
   return symbolsOf(snapshot, isStale);
 }
 

@@ -10,6 +10,7 @@
  */
 
 import { ratePerUnit } from "../../../public/core/currency.js";
+import { koreanDate } from "../../../public/core/dates.js";
 import { buildSnapshot, symbolsOf } from "../../../public/core/snapshot.js";
 import { fetchQuotes, fetchRates } from "../pia-quotes/market.js";
 import { signedInUser } from "../pia-quotes/session.js";
@@ -117,7 +118,7 @@ async function checkUser(userId: string, accounts: Row[], devices: Row[], signin
  * 계산하므로 추정값이다. 실행기가 오늘 남긴 확정값은 바뀌지 않는다. 직접 입력한 계좌는 입력한 수량이 곧 잔고다.
  */
 async function recordToday(accounts: Row[]) {
-  const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
+  const date = koreanDate(new Date());
   const rows = accounts
     .filter(({ total }) => total !== null)
     .map(({ id, total, tail }) => ({ account_id: id, date, value: total, is_estimate: tail !== null, balance: null }));
@@ -139,7 +140,7 @@ async function loadSnapshot(accounts: Row[], investments: Row[]) {
     select("pia_holdings", {
       select:
         "id,account_id,asset_class_id,is_buy_target,is_excluded,kind,name,symbol,currency," +
-        "quantity::text,price::text,price_updated_at",
+        "quantity::text,price::text,price_updated_at,average_cost::text,is_gain_taxed",
       account_id: accountIds,
       order: "id",
     });

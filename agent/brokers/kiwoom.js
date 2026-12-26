@@ -24,6 +24,7 @@ const READS = {
   usStocks: { path: US, id: "ust21070", body: { stex_tp: "", stk_cd: "" } },
   usDeposit: { path: US, id: "ust21160", body: {} },
 };
+const US_GAINS = { path: US, id: "ust21530", body: { fc_krw_tp: "1" }, isEmptyAllowed: true }; // 1: 원화
 
 /** 거래내역. 금현물 계좌만 API 와 항목 이름이 다르다. */
 const LEDGER = {
@@ -31,6 +32,7 @@ const LEDGER = {
   id: "kt00015",
   body: { stk_cd: "", crnc_cd: "", gds_tp: "0", frgn_stex_code: "", dmst_stex_tp: "%", qry_sort_tp: "2" },
   list: "trst_ovrl_trde_prps_array",
+  isEmptyAllowed: true,
   fields: { date: "trde_dt", number: "trde_no", quantity: "trde_qty_jwa_cnt", amount: "trde_amt" },
 };
 const GOLD_LEDGER = {
@@ -38,9 +40,11 @@ const GOLD_LEDGER = {
   id: "kt50032",
   body: { stk_cd: "" },
   list: "gold_trde_hist",
+  isEmptyAllowed: true,
   fields: { date: "deal_dt", number: "deal_no", quantity: "deal_qty", amount: "deal_amt" },
 };
 const ALL_FLOWS = "0";
+const NO_DATA = /자료가\s*없습니다/; // 거래가 없는 기간을 물으면 오류(501724)로 답한다
 const FLOWS = { buy: "4", sell: "5", in: "6", out: "7" }; // 조회 구분(tp)
 
 /**
@@ -56,17 +60,24 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
   const token = payload.token;
   if (!token) throw new Error("키움이 접근토큰을 주지 않았습니다.");
 
-  /** 이어지는 페이지까지 모두 읽는다. 일부만 읽은 잔고로 계산하면 안 되기 때문이다. */
-  async function read({ path, id, body }) {
+  /**
+   * 이어지는 페이지까지 모두 읽는다. 일부만 읽은 잔고로 계산하면 안 되기 때문이다.
+   * isEmptyAllowed 면 자료가 없다는 답을 빈 목록으로 본다. 잔고에는 쓰지 않는다.
+   */
+  async function read({ path, id, body, isEmptyAllowed = false }) {
     const pages = [];
     let next = {};
     do {
       if (pages.length === MAX_PAGES) throw new Error("내용이 너무 길어 끝까지 읽지 못했습니다.");
       await wait(CALL_INTERVAL_MS);
-      const { payload: page, headers } = await post(request, path, id, body, {
-        authorization: `Bearer ${token}`,
-        ...next,
-      });
+      const answer = await post(request, path, id, body, { authorization: `Bearer ${token}`, ...next }).catch(
+        (failure) => {
+          if (isEmptyAllowed && pages.length === 0 && NO_DATA.test(failure.message)) return null;
+          throw failure;
+        },
+      );
+      if (answer === null) return [];
+      const { payload: page, headers } = answer;
       pages.push(page);
       next =
         headers.get("cont-yn") === "Y"
@@ -93,6 +104,7 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
           symbol: codeOf(row.stk_cd),
           quantity: numberOf(row.rmnd_qty),
           price: priceOf(row.cur_prc),
+          averageCost: costOf(row.pur_pric),
         })),
       );
     },
@@ -114,6 +126,7 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
             symbol: String(row.stk_cd).trim(),
             quantity: numberOf(row.poss_qty),
             price: priceOf(row.now_pric),
+            averageCost: costOf(row.frgn_stk_book_uv_krw),
           };
         }),
       );
@@ -136,6 +149,7 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
             symbol: String(row.stk_cd).trim(),
             quantity: numberOf(row.real_qty),
             price: priceOf(row.cur_prc),
+            averageCost: costOf(row.avg_prc),
           })),
         ),
       };
@@ -210,6 +224,22 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
       });
     },
 
+    /**
+     * 기간 안에 판 미국 주식의 손익. 매수와 매도 때의 환율과 수수료를 반영한 원화 금액이다.
+     * date 는 증권사가 준 매도일자이고, 체결일인지 결제일인지는 명세에 없다.
+     */
+    async getOverseasGains(from, to) {
+      const body = { ...US_GAINS.body, strt_dt: compactDate(from), end_dt: compactDate(to) };
+      const pages = await read({ ...US_GAINS, body });
+      return pages.flatMap((page) =>
+        listOf(page, "result_list").map((row) => ({
+          date: dashedDate(String(row.sell_dt).trim()),
+          symbol: String(row.stk_cd).trim(),
+          amount: numberOf(row.pl_amt),
+        })),
+      );
+    },
+
     async close() {
       await post(request, "/oauth2/revoke", "au10002", { ...credentials, token });
     },
@@ -258,6 +288,12 @@ function numberOf(text) {
 function optionalNumber(text) {
   const plain = String(text ?? "").trim().replaceAll(",", "");
   return plain === "" ? null : numberOf(plain);
+}
+
+/** 원화 매입단가. 세금 계산에만 쓰므로 없으면 멈추지 않고 모르는 값(null)으로 둔다. */
+function costOf(text) {
+  const cost = optionalNumber(text);
+  return cost === null || isZero(cost) ? null : cost;
 }
 
 /** 수수료와 세금까지 반영한 정산금액. 아직 정산되지 않아 0 이면 거래금액을 쓴다. */
