@@ -1,0 +1,110 @@
+/** 언제 무엇을 알릴지. 실제 자산 현황으로 확인한다. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { dec } from "../public/core/decimal.js";
+import { buildSnapshot } from "../public/core/snapshot.js";
+import { noticeFor } from "../supabase/functions/pia-notify/notice.js";
+
+const NOW = Date.parse("2026-12-26T01:00:00Z");
+const RECENT = "2026-12-26T00:00:00Z";
+const OLD = "2026-12-20T00:00:00Z";
+const RATES = new Map([["KRW", dec("1")]]);
+
+function holding(id, accountId, assetClassId, quantity, extra = {}) {
+  return {
+    id,
+    account_id: accountId,
+    asset_class_id: assetClassId,
+    is_buy_target: true,
+    is_excluded: false,
+    kind: "security",
+    name: `종목 ${id}`,
+    symbol: `00000${id}`,
+    currency: "KRW",
+    quantity,
+    price: "10000",
+    price_updated_at: RECENT,
+    ...extra,
+  };
+}
+
+/** 주식 60%, 금 40% 가 목표인 투자. 계좌는 위탁종합(1)과 금현물(2). */
+function investmentWith(holdings, { syncedAt = RECENT, rates = RATES } = {}) {
+  const account = (id, name, kind) => ({
+    id, name, kind, broker: "kiwoom", investment_id: 7, account_tail: `000${id}`, synced_at: syncedAt,
+  });
+  const rows = {
+    accounts: [account(1, "종합", "general"), account(2, "금현물", "gold")],
+    investments: [{ id: 7, name: "장기", kind: "passive", warning_pct: "20", caution_pct: "10" }],
+    classes: [
+      { id: 10, investment_id: 7, name: "주식", target_ratio: "60" },
+      { id: 11, investment_id: 7, name: "금", target_ratio: "40" },
+    ],
+    holdings,
+    history: [],
+    cashFlows: null,
+  };
+  return buildSnapshot(rows, rates).investments[0];
+}
+
+const split = (stock, gold, extra) => investmentWith([holding(1, 1, 10, stock), holding(2, 2, 11, gold)], extra);
+
+test("경고가 되면 벗어난 자산군과 계좌별 주문을 한 번만 알린다", () => {
+  const { reason, message } = noticeFor(split("80", "20"), null, NOW);
+
+  assert.equal(reason, "warning");
+  assert.equal(message.title, "'장기' 리밸런싱이 필요합니다");
+  assert.equal(
+    message.body,
+    "주식 80% (목표 60%), 금 20% (목표 40%)\n종합: 종목 1 20주 매도\n" +
+      "계좌에 옮기거나 넣어야 할 돈이 있습니다. 앱에서 확인해 주세요.",
+  );
+  assert.equal(message.path, "investments/7");
+  assert.deepEqual(noticeFor(split("80", "20"), "warning", NOW), { reason: "warning", message: null });
+});
+
+test("주의로 내려간 것만으로는 다시 알릴 준비를 하지 않고, 정상으로 돌아오면 다시 알린다", () => {
+  assert.deepEqual(noticeFor(split("67", "33"), "warning", NOW), { reason: "warning", message: null });
+  assert.deepEqual(noticeFor(split("67", "33"), null, NOW), { reason: null, message: null });
+  assert.deepEqual(noticeFor(split("60", "40"), "warning", NOW), { reason: null, message: null });
+});
+
+test("PC 실행기가 하루 넘게 꺼져 있었으면 어느 날의 잔고인지 적는다", () => {
+  const body = (syncedAt) => noticeFor(split("80", "20", { syncedAt }), null, NOW).message.body;
+
+  assert.match(body(OLD), /12월 20일의 잔고로 계산했습니다/);
+  assert.doesNotMatch(body(RECENT), /잔고로 계산/);
+});
+
+test("새 종목의 자산군이 정해지지 않았으면 그 사실을 알린다", () => {
+  const investment = investmentWith([holding(1, 1, 10, "80"), holding(2, 2, 11, "20"), holding(3, 1, null, "5")]);
+  const { reason, message } = noticeFor(investment, "warning", NOW);
+
+  assert.equal(reason, "undecided");
+  assert.match(message.body, /^종목 3\n/);
+  assert.equal(message.path, "investments/7/items");
+});
+
+test("하루 넘게 확인하지 못한 시세로는 비중을 판단하지 않는다", () => {
+  const investment = (extra) => investmentWith([holding(1, 1, 10, "80", extra), holding(2, 2, 11, "20")]);
+
+  assert.equal(noticeFor(investment({ price_updated_at: OLD }), null, NOW).reason, "unpriced");
+  // 직접 입력한 가격은 시각이 없다. 사용자가 정한 값이므로 그대로 쓴다.
+  assert.equal(noticeFor(investment({ price_updated_at: null }), null, NOW).reason, "warning");
+});
+
+test("환율을 모르면 알리지 않고 다음 확인 때 다시 판단한다", () => {
+  const investment = investmentWith([holding(1, 1, 10, "80", { currency: "USD" }), holding(2, 2, 11, "20")]);
+
+  assert.deepEqual(noticeFor(investment, "warning", NOW), { reason: "warning", message: null });
+  assert.deepEqual(noticeFor(investment, null, NOW), { reason: null, message: null });
+});
+
+test("알릴 내용이 많으면 줄인다", () => {
+  const holdings = Array.from({ length: 7 }, (_, index) => holding(index + 1, 1, null, "1"));
+  const { message } = noticeFor(investmentWith(holdings), null, NOW);
+
+  assert.match(message.body, /^종목 1, 종목 2, 종목 3, 종목 4 외 3개\n/);
+});

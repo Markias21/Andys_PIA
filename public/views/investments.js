@@ -26,7 +26,8 @@ export function investmentBadge({ kind, level }) {
   return el("span", { class: "badge", text: INVESTMENT_KINDS.find((item) => item.code === kind).label });
 }
 
-export function investmentListView({ investments }) {
+/** @param {Node} notifications 알림을 켜고 끄는 카드 */
+export function investmentListView({ investments }, notifications) {
   return el(
     "div",
     {},
@@ -55,6 +56,7 @@ export function investmentListView({ investments }) {
             ),
           ),
         ),
+    notifications,
   );
 }
 

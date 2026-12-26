@@ -1,0 +1,179 @@
+/**
+ * 휴대폰 알림 (Supabase Edge Function).
+ *
+ *   GET  (로그인한 사용자)   → { publicKey }  브라우저가 구독할 때 쓰는 공개 키
+ *   POST (로그인한 사용자)   → { sent }       내 기기로 시험 알림을 보낸다
+ *   POST (x-cron-secret)    → { sent }       모든 패시브 투자를 확인해 필요한 알림을 보낸다
+ *
+ * 예약 작업은 schema.sql 이 만든다. PC 실행기가 꺼져 있어도 저장된 잔고와 새로 받은 시세로 확인한다.
+ * 예약 작업에는 로그인 토큰이 없으므로 --no-verify-jwt 로 배포하고, 누가 불렀는지는 여기서 확인한다.
+ */
+
+import { ratePerUnit } from "../../../public/core/currency.js";
+import { buildSnapshot, symbolsOf } from "../../../public/core/snapshot.js";
+import { fetchQuotes, fetchRates } from "../pia-quotes/market.js";
+import { signedInUser } from "../pia-quotes/session.js";
+import { select, update, remove } from "./database.js";
+import { noticeFor } from "./notice.js";
+import { buildPush, createSigningKey, isPushEndpoint, publicKeyOf } from "./webpush.js";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+
+const CONTACT = "https://github.com/Markias21/Andys_PIA"; // 푸시 서비스가 문제를 알릴 때 쓰는 주소
+const PUSH_TIMEOUT_MS = 10_000;
+const GONE = new Set([404, 410]); // 사용자가 알림을 끄거나 앱을 지워 없어진 구독
+const TEST_MESSAGE = {
+  title: "Andys PIA",
+  body: "알림을 켰습니다. 리밸런싱이 필요하면 이렇게 알려 드립니다.",
+  path: "investments",
+};
+
+type Row = any; // DB 에서 읽은 행
+
+Deno.serve(async (request) => {
+  if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
+  try {
+    const [settings] = await select("pia_notify_settings", { select: "*" });
+    if (request.headers.has("x-cron-secret")) {
+      if (request.headers.get("x-cron-secret") !== settings.cron_secret) return json(401, { message: "허용되지 않은 요청입니다." });
+      return json(200, { sent: await notifyAll(settings.signing_key) });
+    }
+
+    const user = await signedInUser(request.headers, Deno.env.get("SUPABASE_URL"));
+    if (user === null) return json(401, { message: "로그인이 필요합니다." });
+
+    const signingKey = settings.signing_key ?? (await prepare());
+    if (request.method === "GET") return json(200, { publicKey: publicKeyOf(signingKey) });
+
+    const devices = await select("pia_push_subscriptions", { select: "*", user_id: `eq.${user.id}` });
+    const sent = await push(devices, TEST_MESSAGE, signingKey);
+    return sent > 0 ? json(200, { sent }) : json(502, { message: "시험 알림을 보내지 못했습니다. 다시 시도해 주세요." });
+  } catch (failure) {
+    console.error(failure);
+    return json(500, { message: "알림을 처리하지 못했습니다." });
+  }
+});
+
+/** 처음 한 번만 서명 키를 만들고, 예약 작업이 부를 주소를 적는다. 동시에 불려도 먼저 저장한 키를 쓴다. */
+async function prepare() {
+  await update("pia_notify_settings", { signing_key: "is.null" }, {
+    signing_key: await createSigningKey(),
+    function_url: `${Deno.env.get("SUPABASE_URL")}/functions/v1/pia-notify`,
+  });
+  const [settings] = await select("pia_notify_settings", { select: "signing_key" });
+  return settings.signing_key;
+}
+
+/* ── 투자 확인 ──────────────────────────────────────────────── */
+
+async function notifyAll(signingKey: object) {
+  const devices = await select("pia_push_subscriptions", { select: "*" });
+  let sent = 0;
+  for (const userId of new Set(devices.map((device: Row) => device.user_id))) {
+    try {
+      sent += await notifyUser(userId as string, devices.filter((device: Row) => device.user_id === userId), signingKey);
+    } catch (failure) {
+      // 한 사람의 문제로 나머지 사람의 알림까지 멈추지 않는다.
+      console.error(failure);
+    }
+  }
+  return sent;
+}
+
+async function notifyUser(userId: string, devices: Row[], signingKey: object) {
+  const own = { user_id: `eq.${userId}` };
+  const investments = await select("pia_investments", {
+    select: "id,name,kind,warning_pct::text,caution_pct::text,notified_reason",
+    kind: "eq.passive",
+    ...own,
+  });
+  if (investments.length === 0) return 0;
+
+  const lastReasons = new Map<number, any>(investments.map((row: Row) => [row.id, row.notified_reason]));
+  const snapshot = await loadSnapshot(own, investments);
+  let sent = 0;
+  for (const investment of snapshot.investments) {
+    const notified = lastReasons.get(investment.id);
+    const { reason, message } = noticeFor(investment, notified);
+    const delivered = message === null ? 0 : await push(devices, message, signingKey);
+    // 한 기기에도 보내지 못했으면 적지 않는다. 다음 확인 때 다시 보낸다.
+    if (reason !== notified && (message === null || delivered > 0)) {
+      await update("pia_investments", { id: `eq.${investment.id}` }, { notified_reason: reason });
+    }
+    sent += delivered;
+  }
+  return sent;
+}
+
+/** 새 시세를 받아 저장하고, 앱과 같은 계산으로 현황을 만든다. */
+async function loadSnapshot(own: Row, investments: Row[]) {
+  const accounts = await select("pia_accounts", { select: "*", ...own });
+  const classes = await select("pia_asset_classes", {
+    select: "id,investment_id,name,target_ratio::text",
+    investment_id: `in.(${investments.map(({ id }) => id)})`,
+    order: "position,id",
+  });
+  const accountIds = `in.(${accounts.map(({ id }: Row) => id)})`;
+  const loadHoldings = () =>
+    select("pia_holdings", {
+      select:
+        "id,account_id,asset_class_id,is_buy_target,is_excluded,kind,name,symbol,currency," +
+        "quantity::text,price::text,price_updated_at",
+      account_id: accountIds,
+      order: "id",
+    });
+  const assemble = (holdings: Row[], rates: Map<string, any>) =>
+    buildSnapshot({ accounts, holdings, investments, classes, history: [], cashFlows: null }, rates);
+
+  const before = await loadHoldings();
+  const currencies = [...new Set(before.map(({ currency }: Row) => currency))];
+  const [quotes, rates] = await Promise.all([
+    fetchQuotes(symbolsOf(assemble(before, new Map()))),
+    fetchRates(currencies),
+  ]);
+  const now = new Date().toISOString();
+  await Promise.all(
+    quotes.map(({ symbol, currency, price }: Row) =>
+      // 통화가 다르면 다른 종목이거나 잘못 입력한 것이다. 단가를 덮어쓰지 않는다.
+      update(
+        "pia_holdings",
+        { symbol: `eq.${symbol}`, currency: `eq.${currency}`, account_id: accountIds },
+        { price, price_updated_at: now },
+      ),
+    ),
+  );
+  return assemble(await loadHoldings(), new Map(rates.map((rate: Row) => [rate.currency, ratePerUnit(rate)])));
+}
+
+/* ── 보내기 ─────────────────────────────────────────────────── */
+
+/** @returns 받은 기기 수 */
+async function push(devices: Row[], message: object, signingKey: object) {
+  const results = await Promise.all(devices.map((device) => pushTo(device, message, signingKey)));
+  return results.filter(Boolean).length;
+}
+
+async function pushTo(device: Row, message: object, signingKey: object) {
+  if (!isPushEndpoint(device.endpoint)) return false;
+  try {
+    const { url, options } = await buildPush(device, JSON.stringify(message), { signingKey, contact: CONTACT });
+    const response = await fetch(url, { ...options, signal: AbortSignal.timeout(PUSH_TIMEOUT_MS) });
+    if (GONE.has(response.status)) await remove("pia_push_subscriptions", { id: `eq.${device.id}` });
+    if (!response.ok) console.error(`푸시 서비스가 거부했습니다. (${response.status}) ${await response.text()}`);
+    return response.ok;
+  } catch (failure) {
+    console.error(failure);
+    return false;
+  }
+}
+
+function json(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" },
+  });
+}

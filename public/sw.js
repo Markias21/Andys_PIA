@@ -39,6 +39,7 @@ const PRECACHE = [
   "./core/transactions.js",
   "./core/validate.js",
   "./glossary.js",
+  "./notifications.js",
   "./pwa.js",
   "./quotes.js",
   "./supabase.js",
@@ -50,6 +51,7 @@ const PRECACHE = [
   "./views/investmentForm.js",
   "./views/investments.js",
   "./views/mergedHoldings.js",
+  "./views/notifications.js",
   "./views/transactions.js",
   "./views/trend.js",
   "./icons/icon-192.png",
@@ -135,4 +137,28 @@ function offlineResponse() {
     status: 503,
     headers: { "Content-Type": "text/plain; charset=utf-8" },
   });
+}
+
+/* ── 알림 ───────────────────────────────────────────────────── */
+
+self.addEventListener("push", (event) => {
+  const { title, body, path } = event.data.json();
+  event.waitUntil(
+    self.registration.showNotification(title, { body, icon: "./icons/icon-192.png", data: { path } }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(openApp(event.notification.data.path));
+});
+
+/** 이미 열린 앱이 있으면 그 창에서 최신 현황으로 연다. 같은 주소의 다른 앱은 건드리지 않는다. */
+async function openApp(path) {
+  const { scope } = self.registration;
+  const windows = await self.clients.matchAll({ type: "window" });
+  const opened = windows.find((client) => client.url.startsWith(scope));
+  if (!opened) return self.clients.openWindow(`${scope}#/${path}`);
+  opened.postMessage({ path });
+  return opened.focus();
 }

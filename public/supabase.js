@@ -163,18 +163,30 @@ export function rpc(name, args = {}) {
 }
 
 /**
- * Edge Function 을 부른다 (시세 프록시). PostgREST 와 달리 테이블이 아니라
+ * Edge Function 을 부른다 (시세, 알림). PostgREST 와 달리 테이블이 아니라
  * 함수 이름으로 부르지만, 로그인 토큰을 싣는 방식은 같다.
+ *
+ * 함수가 배포되지 않았으면 그 사실을 알려 준다. 404 뿐 아니라 연결 실패(status 0)도 같이 본다.
+ * 브라우저는 본 요청 전에 사전 요청(preflight)을 보내는데, 함수가 없으면 그것이 404 로 막혀
+ * 화면에는 연결 실패로만 도착하기 때문이다.
  */
-export async function callFunction(name, query) {
+export async function callFunction(name, { method = "GET", query = {} } = {}) {
   const session = await freshSession();
   if (session === null) throw new ApiError(401, "로그인이 필요합니다.");
 
   const search = new URLSearchParams(query).toString();
-  return send(`/functions/v1/${name}${search ? `?${search}` : ""}`, {
-    method: "GET",
-    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${session.access_token}` },
-  });
+  try {
+    return await send(`/functions/v1/${name}${search ? `?${search}` : ""}`, {
+      method,
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${session.access_token}` },
+    });
+  } catch (failure) {
+    if (failure.status !== 404 && !(failure.status === 0 && navigator.onLine)) throw failure;
+    throw new ApiError(
+      failure.status,
+      `서버 기능(${name})에 닿지 못했습니다. 아직 배포되지 않았을 수 있습니다. README 의 '시세와 알림 함수 배포하기' 를 참고해 주세요.`,
+    );
+  }
 }
 
 async function rest(method, table, query, body, prefer) {

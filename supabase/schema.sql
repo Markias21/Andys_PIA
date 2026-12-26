@@ -124,6 +124,34 @@ create table if not exists public.pia_transactions (
 );
 create index if not exists idx_pia_transactions_account_date on public.pia_transactions (account_id, date);
 
+-- ── 휴대폰 알림 ────────────────────────────────────────────────
+-- 알림을 켠 기기. 값은 브라우저의 푸시 구독에서 온다.
+create table if not exists public.pia_push_subscriptions (
+    id         bigint      generated always as identity primary key,
+    user_id    uuid        not null default auth.uid() references auth.users (id) on delete cascade,
+    endpoint   text        not null check (endpoint like 'https://%' and length(endpoint) <= 1024),
+    p256dh     text        not null check (length(p256dh) <= 200),
+    auth       text        not null check (length(auth) <= 100),
+    created_at timestamptz not null default now(),
+    unique (user_id, endpoint)
+);
+
+-- 마지막으로 알린 이유. 같은 상태를 되풀이해 알리지 않기 위해 적고, 정상으로 돌아오면 비운다.
+alter table public.pia_investments
+    add column if not exists notified_reason text
+        check (notified_reason in ('warning', 'undecided', 'unpriced'));
+
+-- 알림 함수(pia-notify)만 쓰는 값 한 줄. 사용자에게는 권한을 주지 않는다.
+-- cron_secret 은 예약 작업이 보낸 요청인지 확인하는 값이다.
+-- function_url 과 signing_key(알림 서명 키)는 사용자가 알림을 처음 켤 때 알림 함수가 채운다.
+create table if not exists public.pia_notify_settings (
+    only_row     boolean primary key default true check (only_row),
+    cron_secret  text    not null default gen_random_uuid()::text || gen_random_uuid()::text,
+    function_url text,
+    signing_key  jsonb
+);
+insert into public.pia_notify_settings default values on conflict do nothing;
+
 -- ── 행 수준 보안 ───────────────────────────────────────────────
 -- 브라우저에 실리는 키는 공개되는 값이다. 남의 데이터를 막는 것은 아래 정책뿐이다.
 
@@ -133,6 +161,8 @@ alter table public.pia_asset_classes enable row level security;
 alter table public.pia_holdings enable row level security;
 alter table public.pia_daily_snapshots enable row level security;
 alter table public.pia_transactions enable row level security;
+alter table public.pia_push_subscriptions enable row level security;
+alter table public.pia_notify_settings enable row level security; -- 정책이 없으므로 서버 함수만 읽을 수 있다
 
 drop policy if exists "own accounts" on public.pia_accounts;
 create policy "own accounts" on public.pia_accounts
@@ -148,6 +178,10 @@ create policy "own accounts" on public.pia_accounts
 
 drop policy if exists "own investments" on public.pia_investments;
 create policy "own investments" on public.pia_investments
+    for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists "own push subscriptions" on public.pia_push_subscriptions;
+create policy "own push subscriptions" on public.pia_push_subscriptions
     for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 -- 아래 두 정책의 하위 질의에도 pia_accounts·pia_investments·pia_asset_classes 의 정책이 적용되므로
@@ -387,8 +421,9 @@ $$;
 
 revoke all
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
-       public.pia_daily_snapshots, public.pia_transactions
+       public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions
     from anon;
+revoke all on public.pia_notify_settings from anon, authenticated;
 revoke execute on function public.pia_apply_sync(bigint, jsonb, jsonb) from public, anon;
 revoke execute on function public.pia_daily_history() from public, anon;
 revoke execute on function public.pia_apply_transactions(bigint, date, date, jsonb) from public, anon;
@@ -400,7 +435,7 @@ revoke execute on function public.pia_save_investment(bigint, text, text, numeri
 grant usage on schema public to authenticated;
 grant select, insert, update, delete
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
-       public.pia_daily_snapshots, public.pia_transactions
+       public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions
     to authenticated;
 grant execute on function public.pia_apply_sync(bigint, jsonb, jsonb) to authenticated;
 grant execute on function public.pia_daily_history() to authenticated;
@@ -409,3 +444,29 @@ grant execute on function public.pia_cash_flows() to authenticated;
 grant execute on function public.pia_inherit_classes(bigint) to authenticated;
 grant execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb)
     to authenticated;
+
+-- 알림 함수(pia-notify)가 쓰는 서버 전용 역할. 모든 사용자의 투자를 확인해야 하므로 RLS 를 거치지 않는다.
+grant usage on schema public to service_role;
+grant select on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings
+    to service_role;
+grant update (price, price_updated_at) on public.pia_holdings to service_role;
+grant update (notified_reason) on public.pia_investments to service_role;
+grant select, delete on public.pia_push_subscriptions to service_role;
+grant select, update on public.pia_notify_settings to service_role;
+
+-- ── 예약 작업 ─────────────────────────────────────────────────
+-- 매일 한국 시간 10시와 22시에 알림 함수를 부른다. PC 가 꺼져 있어도 동작한다.
+-- 아무도 알림을 켠 적이 없으면 function_url 이 비어 있어 아무 일도 하지 않는다.
+
+create extension if not exists pg_cron with schema pg_catalog;
+create extension if not exists pg_net with schema extensions;
+
+select cron.schedule('pia-notify', '0 1,13 * * *', $$
+    select net.http_post(
+        url := function_url,
+        headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', cron_secret),
+        timeout_milliseconds := 60000
+    )
+    from public.pia_notify_settings
+    where function_url is not null
+$$);

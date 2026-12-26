@@ -22,6 +22,9 @@ public/config.js
 
 node_modules/
 
+# Supabase CLI 가 만드는 임시 파일
+supabase/.temp/
+
 # 아이콘 생성 도구용
 __pycache__/
 *.py[cod]

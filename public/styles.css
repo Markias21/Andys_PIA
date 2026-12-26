@@ -645,6 +645,10 @@ select:focus {
   font-weight: 400;
 }
 
+.notifications {
+  margin-top: 14px;
+}
+
 .group + .group {
   margin-top: 20px;
 }

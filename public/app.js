@@ -3,6 +3,7 @@
 import { api } from "./api.js";
 import { ApiError } from "./core/errors.js";
 import { staleSymbols, symbolsOf } from "./core/snapshot.js";
+import { notificationState, turnOffNotifications, turnOnNotifications } from "./notifications.js";
 import { registerServiceWorker } from "./pwa.js";
 import { el, emptyState, messageOf, toast } from "./ui.js";
 import { accountDetailView, accountFormView, accountListView } from "./views/accounts.js";
@@ -11,6 +12,7 @@ import { holdingFormView } from "./views/holdingForm.js";
 import { homeView } from "./views/home.js";
 import { investmentFormView } from "./views/investmentForm.js";
 import { investmentDetailView, investmentItemsView, investmentListView } from "./views/investments.js";
+import { notificationCard } from "./views/notifications.js";
 import { transactionsView } from "./views/transactions.js";
 
 const AUTO_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
@@ -42,7 +44,7 @@ const ROUTES = [
     view: (id, holdingId) => holdingForm(accountOf(id), find(accountOf(id).holdings, holdingId)),
     isForm: true,
   },
-  { path: /^investments$/, view: () => investmentListView(snapshot) },
+  { path: /^investments$/, view: () => investmentListView(snapshot, notifications()) },
   { path: /^investments\/new$/, view: () => investmentForm(null), isForm: true },
   { path: /^investments\/(\d+)$/, view: (id) => investmentDetailView(investmentOf(id)) },
   { path: /^investments\/(\d+)\/edit$/, view: (id) => investmentForm(investmentOf(id)), isForm: true },
@@ -265,6 +267,14 @@ function investmentForm(investment) {
   });
 }
 
+function notifications() {
+  return notificationCard({
+    loadState: notificationState,
+    onTurnOn: turnOnNotifications,
+    onTurnOff: turnOffNotifications,
+  });
+}
+
 /** @returns {Promise<boolean>} 저장했는지. 실패하면 화면이 이전 선택으로 되돌린다. */
 async function assignHolding(id, assignment) {
   try {
@@ -287,5 +297,9 @@ window.addEventListener("hashchange", () => {
   render();
 });
 
-registerServiceWorker();
+registerServiceWorker(function openFromNotification({ path }) {
+  // 알림을 보낸 뒤에 바뀌었을 수 있으므로 현황을 새로 읽는다.
+  snapshot = null;
+  navigate(path);
+});
 start();

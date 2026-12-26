@@ -5,7 +5,10 @@
  * 목록에 없는 통화는 입력 단계에서 막는다.
  */
 
+import { divide } from "./decimal.js";
+
 export const BASE_CURRENCY = "KRW";
+const RATE_SCALE = 10; // 통화 1단위당 원화. 엔화처럼 100단위 고시를 나눠도 정밀도가 남는다.
 
 /** 화면의 통화 선택 목록. 첫 번째가 기본값이다. */
 export const CURRENCIES = [
@@ -34,4 +37,9 @@ export function labelOf(code) {
 /** 원화가 아닌 금액을 그 통화 기호로 적는다. 예: USD 319.7 → "$319.7" */
 export function inCurrency(amount, code) {
   return `${BY_CODE.get(code)?.symbol ?? `${code} `}${amount}`;
+}
+
+/** 고시 환율을 통화 1단위당 원화로 바꾼다. 네이버는 엔화를 100엔당 원화로 고시한다(unit 100). */
+export function ratePerUnit({ price, unit }) {
+  return divide(price, unit, RATE_SCALE);
 }
