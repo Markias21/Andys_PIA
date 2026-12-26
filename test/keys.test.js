@@ -47,10 +47,32 @@ test("처음에는 비밀번호를 두 번 물어 암호화하고 원래 파일�
   const stored = Buffer.from(readFileSync(join(folder, "keys.enc"), "utf8"), "base64").toString("latin1");
   for (const secret of [APP_KEY, SECRET_KEY, "1234567890"]) assert.ok(!stored.includes(secret));
 
-  assert.deepEqual(await openKeys(answers(PASSWORD), folder), {
-    accounts: [{ appKey: APP_KEY, secretKey: SECRET_KEY, label: "****7890" }],
-    added: 0,
-  });
+  const again = await openKeys(answers(PASSWORD), folder);
+  assert.deepEqual(again.accounts, [{ appKey: APP_KEY, secretKey: SECRET_KEY, tail: "7890" }]);
+  assert.equal(again.added, 0);
+}));
+
+test("로그인 정보를 키와 함께 암호화하고, 계좌를 추가해도 남긴다", withFolder(async (folder) => {
+  const login = { email: "someone@example.com", password: "fake-login" };
+  putKeyFiles(folder, "1234567890");
+  const vault = await openKeys(answers(PASSWORD, PASSWORD), folder);
+  assert.equal(vault.login, null);
+  vault.saveLogin(login);
+
+  putKeyFiles(folder, "9876543210");
+  await openKeys(answers(PASSWORD), folder);
+  const reopened = await openKeys(answers(PASSWORD), folder);
+  assert.deepEqual(reopened.login, login);
+  assert.equal(reopened.accounts.length, 2);
+}));
+
+test("계좌 목록만 들어 있던 처음 형식의 파일도 연다", withFolder(async (folder) => {
+  const accounts = [["1234567890", { appKey: APP_KEY, secretKey: SECRET_KEY }]];
+  writeFileSync(join(folder, "keys.enc"), lock(JSON.stringify(accounts), PASSWORD));
+
+  const vault = await openKeys(answers(PASSWORD), folder);
+  assert.equal(vault.accounts[0].tail, "7890");
+  assert.equal(vault.login, null);
 }));
 
 test("나중에 넣은 계좌를 합치고, 다시 발급받은 키로 바꾼다", withFolder(async (folder) => {
@@ -62,9 +84,9 @@ test("나중에 넣은 계좌를 합치고, 다시 발급받은 키로 바꾼다
   const { accounts, added } = await openKeys(answers(PASSWORD), folder);
 
   assert.equal(added, 2);
-  assert.deepEqual(accounts.map(({ label, appKey }) => [label, appKey]), [
-    ["****7890", "reissued-app-key-0123456789"],
-    ["****3210", APP_KEY],
+  assert.deepEqual(accounts.map(({ tail, appKey }) => [tail, appKey]), [
+    ["7890", "reissued-app-key-0123456789"],
+    ["3210", APP_KEY],
   ]);
   assert.deepEqual(readdirSync(folder), ["keys.enc"]);
 }));
@@ -99,7 +121,7 @@ test("짝이 없거나 잘못된 키 파일은 비밀번호를 묻기 전에 끝
 }));
 
 test("키가 하나도 없으면 비밀번호를 묻지 않는다", withFolder(async (folder) => {
-  assert.deepEqual(await openKeys(answers(), folder), { accounts: [], added: 0 });
+  assert.deepEqual(await openKeys(answers(), folder), { accounts: [], added: 0, login: null });
 }));
 
 test("한 글자라도 바뀐 암호문은 열리지 않는다", () => {

@@ -24,8 +24,9 @@ const KEY_TEXT = /^[\x21-\x7e]{20,}$/; // 공백 없는 한 덩어리
 /**
  * 폴더가 없으면 만든다. 오류 문구에 키 값이나 계좌번호 전체를 넣지 않는다.
  * @param {(question: string) => Promise<string>} ask 비밀번호를 묻는 함수
- * @returns {Promise<{accounts: {appKey: string, secretKey: string, label: string}[], added: number}>}
- *   added 는 이번에 새로 암호화한 계좌 수
+ * @returns {Promise<{accounts: {appKey: string, secretKey: string, tail: string}[], added: number,
+ *   login: {email: string, password: string} | null, saveLogin?: (login: object) => void}>}
+ *   added 는 이번에 새로 암호화한 계좌 수, login 은 함께 보관하는 PIA 로그인 정보
  */
 export async function openKeys(ask, folder = KEY_FOLDER) {
   mkdirSync(folder, { recursive: true });
@@ -34,25 +35,32 @@ export async function openKeys(ask, folder = KEY_FOLDER) {
   const added = readKeyFiles(folder, files);
 
   const isFirst = !existsSync(vault);
-  if (isFirst && added.size === 0) return { accounts: [], added: 0 };
+  if (isFirst && added.size === 0) return { accounts: [], added: 0, login: null };
 
   const password = isFirst ? await askNewPassword(ask) : await ask("비밀번호: ");
-  const saved = isFirst ? new Map() : readVault(vault, password);
-  const accounts = new Map([...saved, ...added]);
+  const saved = isFirst ? { accounts: [], login: null } : readVault(vault, password);
+  const accounts = new Map([...saved.accounts, ...added]);
+  const save = (login) => writeVault(vault, { accounts: [...accounts], login }, password);
   if (added.size > 0) {
-    writeVault(vault, accounts, password);
+    save(saved.login);
     removeKeyFiles(folder, files);
   }
 
   return {
-    accounts: [...accounts].map(([account, keys]) => ({ ...keys, label: maskAccount(account) })),
+    accounts: [...accounts].map(([account, keys]) => ({ ...keys, tail: tailOf(account) })),
     added: added.size,
+    login: saved.login,
+    saveLogin: save,
   };
 }
 
-/** 화면과 로그에는 끝 네 자리만 남긴다. */
+/** 화면과 로그, Supabase 에는 계좌번호의 끝 네 자리만 남긴다. */
+export function tailOf(account) {
+  return account.slice(-4);
+}
+
 export function maskAccount(account) {
-  return `****${account.slice(-4)}`;
+  return `****${tailOf(account)}`;
 }
 
 async function askNewPassword(ask) {
@@ -68,14 +76,17 @@ async function askNewPassword(ask) {
   return password;
 }
 
+/** @returns {{accounts: [string, object][], login: {email: string, password: string} | null}} */
 function readVault(path, password) {
-  return new Map(JSON.parse(unlock(readFileSync(path, "utf8"), password)));
+  const content = JSON.parse(unlock(readFileSync(path, "utf8"), password));
+  // 2026-12-26 에 처음 만든 파일에는 계좌 목록만 들어 있다.
+  return Array.isArray(content) ? { accounts: content, login: null } : content;
 }
 
 /** 비밀 키는 다시 내려받을 수 없으므로, 새 파일이 열리는지 확인한 뒤에 기존 파일을 바꾼다. */
-function writeVault(path, accounts, password) {
+function writeVault(path, content, password) {
   const draft = `${path}.new`;
-  writeFileSync(draft, lock(JSON.stringify([...accounts]), password));
+  writeFileSync(draft, lock(JSON.stringify(content), password));
   readVault(draft, password);
   renameSync(draft, path);
 }

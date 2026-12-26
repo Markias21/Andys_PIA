@@ -12,6 +12,7 @@ import { KEY_FOLDER, maskAccount, openKeys } from "./keys.js";
 import { askHidden } from "./prompt.js";
 
 const won = (amount) => `${String(amount).replace(/\B(?=(\d{3})+$)/g, ",")}원`;
+const dollar = (amount) => `$${amount}`;
 
 try {
   await main();
@@ -31,11 +32,11 @@ async function main() {
   }
   if (added > 0) console.log(`${added}개 계좌의 키를 암호화하고 원래 파일을 지웠습니다.`);
 
-  for (const { label, ...keys } of accounts) {
-    console.log(`\n■ 키 파일 ${label}`);
+  for (const { tail, ...keys } of accounts) {
+    console.log(`\n■ 키 파일 ****${tail}`);
     await attempt("연결", () => checkAccount(keys));
   }
-  console.log("\n키움증권 앱의 잔고와 같은지 비교해 주세요. 미국 주식과 외화는 아직 조회하지 않습니다.");
+  console.log("\n키움증권 앱의 잔고와 같은지 비교해 주세요. 계좌가 다루지 않는 자산은 '실패'로 나옵니다.");
 }
 
 async function checkAccount(keys) {
@@ -44,10 +45,14 @@ async function checkAccount(keys) {
     await attempt("계좌번호", async () => {
       console.log(`  계좌번호: ${maskAccount(await account.getAccountNumber())}`);
     });
-    // 계좌 종류를 알려주는 API 가 없어 두 가지를 모두 물어본다. 한쪽의 오류는 정상일 수 있다.
+    // 계좌 종류를 알려주는 API 가 없어 모두 물어본다. 그 계좌에서 다루지 않는 자산의 오류는 정상이다.
     await attempt("국내 주식", async () => {
       printHoldings("국내 주식", await account.getStocks());
       printDeposit(await account.getDeposit());
+    });
+    await attempt("미국 주식", async () => {
+      printHoldings("미국 주식", await account.getUsStocks(), dollar);
+      printDeposit(await account.getUsDeposit(), dollar);
     });
     await attempt("금현물", async () => {
       const gold = await account.getGold();
@@ -68,13 +73,13 @@ async function attempt(title, run) {
   }
 }
 
-function printHoldings(title, holdings) {
+function printHoldings(title, holdings, format = won) {
   console.log(`  ${title}: ${holdings.length === 0 ? "보유 종목 없음" : `${holdings.length}종목`}`);
   for (const { name, symbol, quantity, price } of holdings) {
-    console.log(`    ${name} (${symbol}) ${quantity} × ${won(price)} = ${won(multiply(quantity, price))}`);
+    console.log(`    ${name} (${symbol}) ${quantity} × ${format(price)} = ${format(multiply(quantity, price))}`);
   }
 }
 
-function printDeposit({ today, settled }) {
-  console.log(`    예수금 ${won(today)}, 결제 반영 후 ${won(settled)}`);
+function printDeposit({ today, settled }, format = won) {
+  console.log(`    예수금 ${format(today)}, 결제 반영 후 ${format(settled)}`);
 }

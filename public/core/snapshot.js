@@ -5,7 +5,7 @@
  * 그 자산이 든 계좌와 투자의 합계도 null 이 된다. 그래야 틀린 비중으로 거래를 권하지 않는다.
  */
 
-import { ZERO, compare, dec, sum } from "./decimal.js";
+import { ZERO, compare, dec, isZero, sum } from "./decimal.js";
 import { buildOrderPlan } from "./orderPlan.js";
 import { buildRebalancePlan, holdingValue } from "./rebalance.js";
 
@@ -13,16 +13,14 @@ const STALE_PRICE_MS = 10 * 60 * 1000;
 const LEVELS = ["ok", "caution", "warning"];
 
 /**
- * @param {{accounts: object[], holdings: object[], investments: object[], classes: object[]}} rows
- *        DB 행. 숫자 컬럼은 십진 문자열이다.
+ * @param {{accounts: object[], holdings: object[], investments: object[], classes: object[],
+ *          history: [string, number, string][]}} rows
+ *        DB 행. 숫자 컬럼은 십진 문자열이다. history 는 [날짜, 계좌 id, 평가액] 이며 날짜순이다.
  * @param {Map<string, import("./decimal.js").Dec>} rates 통화 1단위당 원화
  */
 export function buildSnapshot(rows, rates) {
   const holdings = rows.holdings.map((row) => toHolding(row, rates));
-  const accounts = rows.accounts.map((account) => {
-    const own = holdings.filter((holding) => holding.accountId === account.id);
-    return { ...account, holdings: own, total: totalOf(own) };
-  });
+  const accounts = rows.accounts.map((row) => toAccount(row, holdings, rows.history));
   const accountKinds = new Map(accounts.map((account) => [account.id, account.kind]));
 
   return {
@@ -34,6 +32,29 @@ export function buildSnapshot(rows, rates) {
     missingCurrencies: [
       ...new Set(holdings.filter((item) => item.value === null).map((item) => item.currency)),
     ],
+  };
+}
+
+function toAccount(row, holdings, history) {
+  const own = holdings.filter((holding) => holding.accountId === row.id);
+  const tail = row.account_tail ?? null;
+  const syncedAt = row.synced_at ?? null;
+  // 연동했지만 아직 한 번도 읽지 못한 계좌는 비어 있는 것이 아니라 모르는 것이다.
+  const isUnknown = tail !== null && syncedAt === null && own.length === 0;
+  return {
+    id: row.id,
+    name: row.name,
+    broker: row.broker,
+    kind: row.kind,
+    // 실행기와 연동한 계좌만 값이 있다.
+    tail,
+    syncedAt,
+    syncError: row.sync_error ?? null,
+    holdings: own,
+    total: isUnknown ? null : totalOf(own),
+    history: history
+      .filter(([, accountId]) => accountId === row.id)
+      .map(([date, , value]) => ({ date, value: dec(value) })),
   };
 }
 
@@ -95,6 +116,45 @@ function toInvestment(row, classRows, holdings, accountKinds) {
     level: worstLevel(classes),
     plan: compare(total, ZERO) > 0 ? buildOrderPlan(classes, accountKinds) : null,
   };
+}
+
+/**
+ * 계좌들의 날짜별 합계. 어떤 날의 기록이 없는 계좌는 그 전의 마지막 값으로 채운다.
+ * 처음 기록하기 전의 계좌는 알 수 없으므로 더하지 않는다.
+ * @returns {{date: string, value: import("./decimal.js").Dec}[]}
+ */
+export function totalHistory(accounts) {
+  const dates = [...new Set(accounts.flatMap(({ history }) => history.map(({ date }) => date)))].sort();
+  const latest = new Map();
+  const byDate = accounts.map(({ history }) => new Map(history.map(({ date, value }) => [date, value])));
+  return dates.map((date) => {
+    byDate.forEach((values, index) => {
+      if (values.has(date)) latest.set(index, values.get(date));
+    });
+    return { date, value: sum([...latest.values()]) };
+  });
+}
+
+/**
+ * 여러 계좌에 나뉜 같은 종목을 하나로 합친다. 평가액이 큰 것부터 준다.
+ * @returns {{name: string, value: import("./decimal.js").Dec | null, accountNames: string[]}[]}
+ */
+export function mergeHoldings(accounts) {
+  const groups = new Map();
+  for (const account of accounts) {
+    for (const holding of account.holdings) {
+      if (isZero(holding.quantity)) continue;
+      const identity = holding.kind === "cash" ? "" : holding.symbol || holding.name;
+      const key = [holding.kind, holding.currency, identity].join("|");
+      const group = groups.get(key) ?? { name: holding.name, holdings: [], accountNames: [] };
+      group.holdings.push(holding);
+      group.accountNames.push(account.name);
+      groups.set(key, group);
+    }
+  }
+  return [...groups.values()]
+    .map(({ name, holdings, accountNames }) => ({ name, value: totalOf(holdings), accountNames }))
+    .sort((a, b) => compare(b.value ?? ZERO, a.value ?? ZERO));
 }
 
 function worstLevel(classes) {

@@ -150,6 +150,100 @@ export function gapBar({ name, colorIndex, currentRatio, targetRatio, alertLevel
   return row;
 }
 
+const LINE_WIDTH = 100; // 그림 좌표. 실제 너비는 화면에 맞춰 늘어난다.
+const LINE_HEIGHT = 100;
+const LINE_PADDING = 12; // 최고점과 최저점이 테두리에 붙지 않게 한다.
+
+/**
+ * 날짜별 값 하나를 선으로 그린다. 값의 변화를 보는 그림이라 세로축은 0 에서 시작하지 않는다.
+ * 점과 글자는 그림이 늘어나도 찌그러지지 않도록 SVG 밖에 둔다.
+ * @param {{date: string, value: object}[]} points 날짜순, 두 개 이상
+ */
+export function lineChart(points, { formatValue }) {
+  const times = points.map(({ date }) => Date.parse(date));
+  const values = points.map(({ value }) => Number(value));
+  const [low, high] = [Math.min(...values), Math.max(...values)];
+  const x = (time) => ((time - times[0]) / (times.at(-1) - times[0])) * LINE_WIDTH;
+  const y = (value) =>
+    high === low
+      ? LINE_HEIGHT / 2
+      : LINE_HEIGHT - LINE_PADDING - ((value - low) / (high - low)) * (LINE_HEIGHT - 2 * LINE_PADDING);
+  const spots = points.map((point, index) => ({ ...point, x: x(times[index]), y: y(values[index]) }));
+
+  const line = spots.map((spot) => `${spot.x},${spot.y}`).join(" L");
+  const svg = element("svg", {
+    viewBox: `0 0 ${LINE_WIDTH} ${LINE_HEIGHT}`,
+    preserveAspectRatio: "none",
+    "aria-hidden": "true",
+  });
+  svg.append(
+    element("path", { class: "line-chart__area", d: `M0,${LINE_HEIGHT} L${line} L${LINE_WIDTH},${LINE_HEIGHT} Z` }),
+    element("path", { class: "line-chart__line", d: `M${line}` }),
+  );
+
+  const plot = document.createElement("div");
+  plot.className = "line-chart__plot";
+  plot.tabIndex = 0;
+  plot.setAttribute("role", "img");
+  const [first, last] = [points[0], points.at(-1)];
+  plot.setAttribute(
+    "aria-label",
+    `${first.date} ${formatValue(first.value)}에서 ${last.date} ${formatValue(last.value)}. 좌우 화살표로 날짜를 옮깁니다.`,
+  );
+  const cursor = document.createElement("div");
+  cursor.className = "line-chart__cursor";
+  const dot = document.createElement("div");
+  dot.className = "line-chart__dot";
+  const tooltip = document.createElement("div");
+  tooltip.className = "chart-tooltip";
+  plot.append(svg, cursor, dot, tooltip);
+
+  let current = spots.length - 1;
+  const point = (index, isActive) => {
+    current = index;
+    const spot = spots[index];
+    for (const node of [cursor, dot, tooltip]) node.style.left = `${spot.x}%`;
+    for (const node of [dot, tooltip]) node.style.top = `${spot.y}%`;
+    // 양 끝에서 설명이 화면 밖으로 나가지 않게 점의 안쪽으로 붙인다.
+    tooltip.style.transform = `translate(${-spot.x}%, -130%)`;
+    tooltip.textContent = `${spot.date} · ${formatValue(spot.value)}`;
+    cursor.hidden = !isActive;
+    tooltip.hidden = !isActive;
+  };
+  const rest = () => point(spots.length - 1, false);
+  const follow = (event) => {
+    const bounds = plot.getBoundingClientRect();
+    const target = ((event.clientX - bounds.left) / bounds.width) * LINE_WIDTH;
+    const distance = (index) => Math.abs(spots[index].x - target);
+    point(spots.reduce((best, _, index) => (distance(index) < distance(best) ? index : best), 0), true);
+  };
+  plot.addEventListener("pointerdown", follow);
+  plot.addEventListener("pointermove", follow);
+  plot.addEventListener("pointerleave", rest);
+  plot.addEventListener("focus", () => point(current, true));
+  plot.addEventListener("blur", rest);
+  plot.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    point(Math.min(spots.length - 1, Math.max(0, current + step)), true);
+  });
+  rest();
+
+  const axis = document.createElement("div");
+  axis.className = "line-chart__axis";
+  for (const { date } of [first, last]) {
+    const label = document.createElement("span");
+    label.textContent = date;
+    axis.append(label);
+  }
+
+  const chart = document.createElement("div");
+  chart.className = "line-chart";
+  chart.append(plot, axis);
+  return chart;
+}
+
 /** 도넛 옆에 붙는 범례. 색만으로 구분하지 않도록 항상 함께 그린다. */
 export function legend(segments, formatValue) {
   const list = document.createElement("div");

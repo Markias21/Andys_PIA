@@ -97,13 +97,42 @@ test("조회 API 만 부르고, 키는 키움 주소로만 보낸다", async () 
     kt00001: [{ ...OK, entr: "1", d2_entra: "1" }],
     kt00018: [{ ...OK, acnt_evlt_remn_indv_tot: [] }],
     kt50020: [{ ...OK, tot_entr: "0", net_entr: "0", gold_acnt_evlt_prst: [] }],
+    ust21070: [{ ...OK, result_list: [] }],
+    ust21160: [{ ...OK, d0_usd_fx_entr: "0.000", d4_usd_fx_entr: "0.000" }],
   });
-  const account = await connect(KEYS, options);
+  const { getBalance, ...account } = await connect(KEYS, options); // getBalance 는 나머지를 묶어 부를 뿐이다.
   for (const run of Object.values(account)) await run();
 
   assert.deepEqual(
     calls.map((call) => call.id).sort(),
-    ["au10001", "au10002", "ka00001", "kt00001", "kt00018", "kt50020"],
+    ["au10001", "au10002", "ka00001", "kt00001", "kt00018", "kt50020", "ust21070", "ust21160"],
   );
   assert.ok(calls.every((call) => call.url.startsWith("https://api.kiwoom.com/")));
+});
+
+test("위탁종합은 원화와 달러 잔고를, ISA 는 원화 잔고만 읽는다", async () => {
+  const { options } = fakeKiwoom({
+    kt00018: [{ ...OK, acnt_evlt_remn_indv_tot: [stock("A360750", "3", "24500")] }],
+    kt00001: [{ ...OK, entr: "1000", d2_entra: "900" }],
+    ust21070: [
+      {
+        ...OK,
+        result_list: [
+          { crnc_code: "USD", stk_cd: "AAPL", frgn_stk_nm: "애플", qty: "000000000003", poss_qty: "000000000005", now_pric: "275.2400" },
+        ],
+      },
+    ],
+    ust21160: [{ ...OK, d0_usd_fx_entr: "100.000", d4_usd_fx_entr: "80.500" }],
+  });
+  const [won, dollar] = await (await connect(KEYS, options)).getBalance("general");
+
+  assert.deepEqual([won.currency, won.securities[0].symbol, String(won.cash)], ["KRW", "360750", "900"]);
+  // 결제 전 매매까지 반영한 수량과 예수금을 쓴다.
+  assert.deepEqual(
+    [dollar.currency, dollar.securities[0].symbol, String(dollar.securities[0].quantity), String(dollar.cash)],
+    ["USD", "AAPL", "5", "80.500"],
+  );
+
+  const isa = await connect(KEYS, fakeKiwoom({ kt00018: [{ ...OK, acnt_evlt_remn_indv_tot: [] }], kt00001: [{ ...OK, entr: "1", d2_entra: "1" }] }).options);
+  assert.deepEqual((await isa.getBalance("isa")).map(({ currency }) => currency), ["KRW"]);
 });

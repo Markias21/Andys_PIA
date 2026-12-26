@@ -16,6 +16,15 @@ create table if not exists public.pia_accounts (
     created_at timestamptz not null default now()
 );
 
+-- PC 실행기와의 연동. account_tail(계좌번호 끝 네 자리)이 있으면 실행기가 잔고를 채우는 계좌다.
+-- 계좌번호 전체는 저장하지 않는다. sync_error 는 마지막 동기화가 실패한 이유이고, 성공하면 비운다.
+alter table public.pia_accounts
+    add column if not exists account_tail text check (account_tail ~ '^[0-9]{4}$'),
+    add column if not exists synced_at    timestamptz,
+    add column if not exists sync_error   text;
+create unique index if not exists pia_accounts_one_per_tail
+    on public.pia_accounts (user_id, broker, account_tail) where account_tail is not null;
+
 -- 임계치는 목표 비중에 대한 상대 비율(%)이다.
 -- 예: 목표가 50%이고 경고 기준이 20%면, 실제 비중이 40% 이하이거나 60% 이상일 때 경고다.
 create table if not exists public.pia_investments (
@@ -65,6 +74,14 @@ create unique index if not exists pia_holdings_one_cash_per_currency
 create index if not exists idx_pia_asset_classes_investment on public.pia_asset_classes (investment_id);
 create index if not exists idx_pia_holdings_asset_class on public.pia_holdings (asset_class_id);
 
+-- 날짜별 계좌 평가액(원). 날짜는 한국 시간이고, 그날 마지막으로 확인한 값이 남는다.
+create table if not exists public.pia_daily_snapshots (
+    account_id bigint  not null references public.pia_accounts (id) on delete cascade,
+    date       date    not null,
+    value      numeric not null check (value >= 0),
+    primary key (account_id, date)
+);
+
 -- ── 행 수준 보안 ───────────────────────────────────────────────
 -- 브라우저에 실리는 키는 공개되는 값이다. 남의 데이터를 막는 것은 아래 정책뿐이다.
 
@@ -72,6 +89,7 @@ alter table public.pia_accounts enable row level security;
 alter table public.pia_investments enable row level security;
 alter table public.pia_asset_classes enable row level security;
 alter table public.pia_holdings enable row level security;
+alter table public.pia_daily_snapshots enable row level security;
 
 drop policy if exists "own accounts" on public.pia_accounts;
 create policy "own accounts" on public.pia_accounts
@@ -100,6 +118,12 @@ create policy "own holdings" on public.pia_holdings
             or exists (select 1 from public.pia_asset_classes c where c.id = asset_class_id)
         )
     );
+
+drop policy if exists "own daily snapshots" on public.pia_daily_snapshots;
+create policy "own daily snapshots" on public.pia_daily_snapshots
+    for all
+    using (exists (select 1 from public.pia_accounts a where a.id = account_id))
+    with check (exists (select 1 from public.pia_accounts a where a.id = account_id));
 
 -- ── 투자 저장 ─────────────────────────────────────────────────
 -- 투자와 자산군을 한 트랜잭션으로 저장한다. 중간에 실패해 비중 합계가 100%가 아닌 상태로
@@ -160,14 +184,71 @@ begin
 end;
 $$;
 
+-- ── 잔고 동기화 ───────────────────────────────────────────────
+-- 실행기가 증권사에서 읽은 잔고를 한 트랜잭션으로 반영한다. 일부만 저장되면 같은 돈이 두 번 계산될 수 있다.
+--
+-- p_updates 는 [{"id": 1, "symbol": "360750", "quantity": "3", "price": "24500" 또는 null}].
+-- price 가 null 이면 단가를 그대로 둔다. p_inserts 는 pia_holdings 의 열 이름을 쓴 새 자산 목록이다.
+create or replace function public.pia_apply_sync(p_account_id bigint, p_updates jsonb, p_inserts jsonb)
+returns void
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+    update public.pia_accounts set synced_at = now(), sync_error = null where id = p_account_id;
+    if not found then
+        raise exception '계좌를 찾을 수 없습니다.';
+    end if;
+
+    update public.pia_holdings h
+    set symbol = u ->> 'symbol',
+        quantity = (u ->> 'quantity')::numeric,
+        price = coalesce((u ->> 'price')::numeric, h.price),
+        price_updated_at = case
+            when h.kind = 'cash' or u ->> 'price' is null then h.price_updated_at
+            else now()
+        end
+    from jsonb_array_elements(p_updates) u
+    where h.id = (u ->> 'id')::bigint and h.account_id = p_account_id;
+
+    insert into public.pia_holdings (account_id, kind, name, symbol, currency, quantity, price, price_updated_at)
+    select p_account_id, i ->> 'kind', i ->> 'name', i ->> 'symbol', i ->> 'currency',
+           (i ->> 'quantity')::numeric, (i ->> 'price')::numeric,
+           case when i ->> 'kind' = 'cash' then null else now() end
+    from jsonb_array_elements(p_inserts) i;
+end;
+$$;
+
+-- 자산 추이. [["2026-12-26", 계좌 id, "1000000"], …] 를 날짜순으로 준다.
+-- 행으로 돌려주면 PostgREST 의 한 번에 1000행 제한에 걸려 최근 기록이 잘린다.
+create or replace function public.pia_daily_history()
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+    select coalesce(jsonb_agg(jsonb_build_array(date, account_id, value::text) order by date, account_id), '[]')
+    from public.pia_daily_snapshots;
+$$;
+
 -- ── 접근 권한 ─────────────────────────────────────────────────
 -- 로그인한 사용자에게만 준다. 비로그인(anon)에게는 아무 권한도 주지 않는다.
 
-revoke all on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings from anon;
+revoke all
+    on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
+       public.pia_daily_snapshots
+    from anon;
+revoke execute on function public.pia_apply_sync(bigint, jsonb, jsonb) from public, anon;
+revoke execute on function public.pia_daily_history() from public, anon;
 revoke execute on function public.pia_save_investment(bigint, text, numeric, numeric, jsonb) from public, anon;
 
 grant usage on schema public to authenticated;
 grant select, insert, update, delete
-    on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings
+    on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
+       public.pia_daily_snapshots
     to authenticated;
+grant execute on function public.pia_apply_sync(bigint, jsonb, jsonb) to authenticated;
+grant execute on function public.pia_daily_history() to authenticated;
 grant execute on function public.pia_save_investment(bigint, text, numeric, numeric, jsonb) to authenticated;

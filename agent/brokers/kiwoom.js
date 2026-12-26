@@ -14,12 +14,15 @@ const TIMEOUT_MS = 10_000;
 const CALL_INTERVAL_MS = 1_100; // 계좌 조회는 초당 1회로 제한되는 것이 있다 (2026-11-12 공지)
 const MAX_PAGES = 20;
 
-const ACCOUNT_PATH = "/api/dostk/acnt";
+const DOMESTIC = "/api/dostk/acnt";
+const US = "/api/us/acnt";
 const READS = {
-  accountNumber: { id: "ka00001", body: {} },
-  deposit: { id: "kt00001", body: { qry_tp: "2" } },
-  stocks: { id: "kt00018", body: { qry_tp: "1", dmst_stex_tp: "KRX" } },
-  gold: { id: "kt50020", body: {} },
+  accountNumber: { path: DOMESTIC, id: "ka00001", body: {} },
+  deposit: { path: DOMESTIC, id: "kt00001", body: { qry_tp: "2" } },
+  stocks: { path: DOMESTIC, id: "kt00018", body: { qry_tp: "1", dmst_stex_tp: "KRX" } },
+  gold: { path: DOMESTIC, id: "kt50020", body: {} },
+  usStocks: { path: US, id: "ust21070", body: { stex_tp: "", stk_cd: "" } },
+  usDeposit: { path: US, id: "ust21160", body: {} },
 };
 
 /**
@@ -36,13 +39,13 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
   if (!token) throw new Error("키움이 접근토큰을 주지 않았습니다.");
 
   /** 이어지는 페이지까지 모두 읽는다. 일부만 읽은 잔고로 계산하면 안 되기 때문이다. */
-  async function read({ id, body }) {
+  async function read({ path, id, body }) {
     const pages = [];
     let next = {};
     do {
       if (pages.length === MAX_PAGES) throw new Error("잔고가 너무 길어 끝까지 읽지 못했습니다.");
       await wait(CALL_INTERVAL_MS);
-      const { payload: page, headers } = await post(request, ACCOUNT_PATH, id, body, {
+      const { payload: page, headers } = await post(request, path, id, body, {
         authorization: `Bearer ${token}`,
         ...next,
       });
@@ -55,7 +58,7 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
     return pages;
   }
 
-  return {
+  const account = {
     /** 키움은 계좌번호 8자리 뒤에 분류용 2자리를 붙여 준다. 앞의 8자리만 쓴다. */
     async getAccountNumber() {
       const [page] = await read(READS.accountNumber);
@@ -63,7 +66,7 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
       return page.acctNo.slice(0, 8);
     },
 
-    /** 국내 주식과 ETF. 미국 주식은 포함되지 않는다. */
+    /** 국내 주식과 ETF. */
     async getStocks() {
       const pages = await read(READS.stocks);
       return pages.flatMap((page) =>
@@ -82,6 +85,28 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
       return { today: numberOf(page.entr), settled: numberOf(page.d2_entra) };
     },
 
+    /** 미국 주식. 수량은 아직 결제되지 않은 매매까지 반영한 보유 수량이다. */
+    async getUsStocks() {
+      const pages = await read(READS.usStocks);
+      return pages.flatMap((page) =>
+        listOf(page, "result_list").map((row) => {
+          if (row.crnc_code !== "USD") throw new Error("미국 주식 잔고에 달러가 아닌 종목이 있습니다.");
+          return {
+            name: String(row.frgn_stk_nm).trim(),
+            symbol: String(row.stk_cd).trim(),
+            quantity: numberOf(row.poss_qty),
+            price: priceOf(row.now_pric),
+          };
+        }),
+      );
+    },
+
+    /** 달러 예수금. settled 는 이미 체결된 매매의 결제(D+4)까지 반영한 금액이다. */
+    async getUsDeposit() {
+      const [page] = await read(READS.usDeposit);
+      return { today: numberOf(page.d0_usd_fx_entr), settled: numberOf(page.d4_usd_fx_entr) };
+    },
+
     /** 금현물 계좌의 잔고와 예수금. 수량 1 은 1g 이다. */
     async getGold() {
       const pages = await read(READS.gold);
@@ -98,10 +123,37 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
       };
     },
 
+    /**
+     * 계좌 종류에 맞는 잔고를 통화별로 모은다. 현금은 결제까지 반영한 금액이라 수량과 기준이 같다.
+     * 미국 주식은 위탁종합에서만 거래할 수 있어 다른 계좌에는 묻지 않는다.
+     * @param {string} kind public/core/accounts.js 의 계좌 종류
+     */
+    async getBalance(kind) {
+      if (kind === "gold") {
+        const { holdings, deposit } = await account.getGold();
+        return [{ currency: "KRW", securities: holdings, cash: deposit.settled }];
+      }
+      const won = {
+        currency: "KRW",
+        securities: await account.getStocks(),
+        cash: (await account.getDeposit()).settled,
+      };
+      if (kind !== "general") return [won];
+      return [
+        won,
+        {
+          currency: "USD",
+          securities: await account.getUsStocks(),
+          cash: (await account.getUsDeposit()).settled,
+        },
+      ];
+    },
+
     async close() {
       await post(request, "/oauth2/revoke", "au10002", { ...credentials, token });
     },
   };
+  return account;
 }
 
 /** 오류 문구에는 상태와 키움의 안내만 담는다. 요청 내용(키, 토큰)은 넣지 않는다. */

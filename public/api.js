@@ -23,8 +23,8 @@ export const api = {
 
   async loadSnapshot() {
     // NUMERIC 을 JSON 숫자로 받으면 부동소수점을 거치므로 문자열로 바꿔 받는다.
-    const [accounts, holdings, investments, classes] = await Promise.all([
-      select("pia_accounts", { select: "id,name,broker,kind", order: "id" }),
+    const [accounts, holdings, investments, classes, history] = await Promise.all([
+      select("pia_accounts", { select: "*", order: "id" }),
       select("pia_holdings", {
         select:
           "id,account_id,asset_class_id,is_buy_target,kind,name,symbol,currency," +
@@ -39,9 +39,10 @@ export const api = {
         select: "id,investment_id,name,target_ratio::text",
         order: "position,id",
       }),
+      loadHistory(),
     ]);
     const rates = await loadRates(holdings.map((holding) => holding.currency));
-    return buildSnapshot({ accounts, holdings, investments, classes }, rates);
+    return buildSnapshot({ accounts, holdings, investments, classes, history }, rates);
   },
 
   /** 종목 하나의 현재가. 시세가 없으면 null. */
@@ -124,6 +125,15 @@ async function loadRates(currencies) {
     return await fetchRates(currencies);
   } catch {
     return new Map([[BASE_CURRENCY, dec("1")]]);
+  }
+}
+
+/** 추이를 읽지 못해도 현재 자산은 보여야 한다. */
+async function loadHistory() {
+  try {
+    return await rpc("pia_daily_history");
+  } catch {
+    return [];
   }
 }
 

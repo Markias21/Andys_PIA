@@ -46,6 +46,7 @@ const PRECACHE = [
   "./views/home.js",
   "./views/investmentForm.js",
   "./views/investments.js",
+  "./views/trend.js",
   "./icons/icon-192.png",
 ];
 

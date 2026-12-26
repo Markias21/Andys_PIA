@@ -54,6 +54,7 @@ export function accountDetailView(account, { onRefreshPrices }) {
     pageHead(account.name, linkButton(`${base}/edit`, "수정", "btn--ghost btn--sm")),
     el("p", { class: "subtitle", text: describeAccount(account) }),
     el("p", { class: "total", text: money(account.total) }),
+    syncStatus(account),
     card(
       el(
         "div",
@@ -72,6 +73,18 @@ export function accountDetailView(account, { onRefreshPrices }) {
         : account.holdings.map((holding) => holdingRow(holding, account)),
       el("div", { class: "btn-row" }, linkButton(`${base}/holdings/new`, "+ 자산 추가", "btn--secondary")),
     ),
+  );
+}
+
+/** PC 실행기와 연동한 계좌에만 보인다. */
+function syncStatus({ tail, syncedAt, syncError }) {
+  if (tail === null) return null;
+  const when = syncedAt === null ? "아직 가져온 적이 없습니다." : `마지막으로 가져온 시각은 ${dateTime(syncedAt)}입니다.`;
+  return el(
+    "div",
+    {},
+    syncError && el("p", { class: "banner banner--warning", role: "alert", text: `잔고를 가져오지 못했습니다. ${syncError}` }),
+    el("p", { class: "hint", text: `수량과 현금은 PC 실행기가 증권사(끝자리 ${tail})에서 가져옵니다. ${when}` }),
   );
 }
 

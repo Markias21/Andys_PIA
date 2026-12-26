@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { dec } from "../public/core/decimal.js";
-import { buildSnapshot, staleSymbols } from "../public/core/snapshot.js";
+import { buildSnapshot, mergeHoldings, staleSymbols, totalHistory } from "../public/core/snapshot.js";
 import { normalizeHolding, normalizeInvestment } from "../public/core/validate.js";
 
 const RATES = new Map([["KRW", dec("1")]]);
@@ -38,6 +38,7 @@ function rows(holdings) {
       { id: 11, investment_id: 1, name: "채권", target_ratio: "50" },
     ],
     holdings,
+    history: [],
   };
 }
 
@@ -128,4 +129,57 @@ test("현금은 단가가 1 이고, 종목은 현재가를 반드시 넣어야 �
   assert.equal(normalizeHolding(stock).quantity.toString(), "0");
   assert.throws(() => normalizeHolding({ ...stock, price: "0" }), /현재가/);
   assert.throws(() => normalizeHolding({ ...stock, quantity: "-1" }), /수량/);
+});
+
+test("추이는 기록이 빠진 날을 그 계좌의 마지막 값으로 채우고, 기록하기 전의 계좌는 더하지 않는다", () => {
+  const { accounts } = buildSnapshot(
+    {
+      ...rows([]),
+      history: [
+        ["2026-12-26", 1, "100"],
+        ["2026-12-27", 1, "110"],
+        ["2026-12-27", 2, "50"],
+        ["2026-12-28", 2, "60"],
+      ],
+    },
+    RATES,
+  );
+  assert.deepEqual(
+    totalHistory(accounts).map(({ date, value }) => [date, value.toString()]),
+    [["2026-12-26", "100"], ["2026-12-27", "160"], ["2026-12-28", "170"]],
+  );
+});
+
+test("여러 계좌에 나뉜 같은 종목을 합치고, 다 판 종목은 뺀다", () => {
+  const etf = { symbol: "360750", name: "ETF" };
+  const { accounts } = buildSnapshot(
+    rows([
+      holding(1, 1, null, "1", "100", etf),
+      holding(2, 2, null, "2", "100", etf),
+      holding(3, 1, null, "5", "100", { symbol: "005930" }),
+      holding(4, 2, null, "0", "100", { symbol: "000660" }),
+    ]),
+    RATES,
+  );
+  assert.deepEqual(
+    mergeHoldings(accounts).map(({ name, value, accountNames }) => [name, value.toString(), accountNames]),
+    [["종목 3", "500", ["종합"]], ["ETF", "300", ["종합", "ISA"]]],
+  );
+});
+
+test("이름이 달라도 같은 통화의 현금은 하나로 합친다", () => {
+  const cash = (name) => ({ kind: "cash", symbol: "", name });
+  const { accounts } = buildSnapshot(
+    rows([holding(1, 1, null, "100", "1", cash("원화")), holding(2, 2, null, "50", "1", cash("예수금"))]),
+    RATES,
+  );
+  assert.deepEqual(mergeHoldings(accounts).map(({ value }) => value.toString()), ["150"]);
+});
+
+test("연동하고 한 번도 읽지 못한 계좌는 0원이 아니라 모르는 값이다", () => {
+  const input = rows([]);
+  input.accounts[0].account_tail = "1234";
+  const [first, second] = buildSnapshot(input, RATES).accounts;
+  assert.equal(first.total, null);
+  assert.equal(second.total.toString(), "0");
 });

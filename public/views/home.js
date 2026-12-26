@@ -2,7 +2,9 @@
 
 import { donut, legend } from "../chart.js";
 import { ZERO, compare, sum } from "../core/decimal.js";
-import { card, el, emptyState, levelBadge, linkButton, money } from "../ui.js";
+import { mergeHoldings } from "../core/snapshot.js";
+import { card, el, emptyState, levelBadge, linkButton, money, percent } from "../ui.js";
+import { trendCard } from "./trend.js";
 
 export function homeView(snapshot) {
   if (snapshot.accounts.length === 0) {
@@ -22,8 +24,10 @@ export function homeView(snapshot) {
       el("p", { class: "hero__total", text: money(snapshot.total) }),
     ),
     todoCard(snapshot),
+    trendCard(snapshot.accounts),
     investmentsCard(snapshot.investments),
     accountsCard(snapshot),
+    holdingsCard(snapshot),
   );
 }
 
@@ -33,7 +37,13 @@ function todoCard(snapshot) {
       text: `${currency} 환율을 가져오지 못해 일부 금액을 계산할 수 없습니다.`,
     })),
     ...snapshot.accounts
-      .filter((account) => account.holdings.length === 0)
+      .filter((account) => account.syncError !== null)
+      .map((account) => ({
+        text: `'${account.name}' 계좌의 잔고를 가져오지 못했습니다. 총자산이 실제와 다를 수 있습니다.`,
+        href: `#/accounts/${account.id}`,
+      })),
+    ...snapshot.accounts
+      .filter((account) => account.holdings.length === 0 && account.tail === null)
       .map((account) => ({
         text: `'${account.name}' 계좌에 보유 자산을 넣어 주세요.`,
         href: `#/accounts/${account.id}`,
@@ -104,5 +114,24 @@ function accountsCard({ accounts, total }) {
     ),
     compare(outside, ZERO) > 0 &&
       el("p", { class: "hint", text: `이 중 ${money(outside)}은 투자에 담지 않은 자산입니다.` }),
+  );
+}
+
+/** 계좌를 가리지 않고 같은 종목을 합쳐 보여준다. */
+function holdingsCard({ accounts, total }) {
+  const holdings = mergeHoldings(accounts);
+  if (holdings.length === 0) return null;
+  const share = (value) =>
+    total === null || compare(total, ZERO) === 0 ? null : percent((Number(value) / Number(total)) * 100);
+  return card(
+    "종목별 자산",
+    holdings.map(({ name, value, accountNames }) =>
+      el(
+        "div",
+        { class: "row" },
+        el("span", { class: "row__name" }, name, el("span", { class: "row__meta", text: accountNames.join(", ") })),
+        el("span", { class: "row__value" }, money(value), el("span", { class: "row__meta", text: share(value) })),
+      ),
+    ),
   );
 }

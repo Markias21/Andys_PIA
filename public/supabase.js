@@ -28,11 +28,14 @@ export function isConfigured() {
 
 /* ── 세션 보관 ───────────────────────────────────────────────── */
 
+// 브라우저 저장소를 쓸 수 없을 때(시크릿 모드, PC 실행기)의 세션. 실행 중에만 유지된다.
+let memorySession = null;
+
 function readSession() {
   try {
     return JSON.parse(window.localStorage.getItem(SESSION_KEY) ?? "null");
   } catch {
-    return null;
+    return memorySession;
   }
 }
 
@@ -41,7 +44,7 @@ function writeSession(session) {
     if (session === null) window.localStorage.removeItem(SESSION_KEY);
     else window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   } catch {
-    // 시크릿 모드 등에서 저장이 막히면 이번 세션 동안만 로그인 상태가 유지된다.
+    memorySession = session;
   }
 }
 
@@ -137,6 +140,11 @@ export function insert(table, rows) {
   return rest("POST", table, {}, rows, "return=representation");
 }
 
+/** 같은 열쇠의 행이 있으면 덮어쓴다. @param {string} key 겹침을 판단할 열 이름들 (예: "account_id,date") */
+export function upsert(table, key, rows) {
+  return rest("POST", table, { on_conflict: key }, rows, "resolution=merge-duplicates,return=minimal");
+}
+
 export function update(table, query, patch) {
   return rest("PATCH", table, query, patch, "return=representation");
 }
@@ -204,9 +212,9 @@ async function send(path, options) {
 }
 
 function offlineMessage() {
-  return navigator.onLine
-    ? "서버에 연결하지 못했습니다."
-    : "오프라인 상태입니다. 연결을 확인해 주세요.";
+  return navigator.onLine === false
+    ? "오프라인 상태입니다. 연결을 확인해 주세요."
+    : "서버에 연결하지 못했습니다.";
 }
 
 /** GoTrue 와 PostgREST 는 오류 모양이 서로 다르다. 한곳에서 흡수한다. */
