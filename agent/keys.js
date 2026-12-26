@@ -3,7 +3,7 @@
  *
  * 키는 저장소가 아니라 Windows 사용자 폴더 아래에 둔다. 저장소 밖이라 커밋될 수 없고,
  * 사용자 폴더는 이 PC 의 다른 일반 계정이 열 수 없다.
- * 키움에서 내려받은 파일(계좌번호_appkey.txt, 계좌번호_appsecret.txt)을 그대로 옮겨 두면 된다.
+ * 키움에서 내려받은 파일(계좌번호_appkey.txt, 계좌번호_secretkey.txt)을 그대로 옮겨 두면 된다.
  */
 
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -12,7 +12,8 @@ import { join } from "node:path";
 
 export const KEY_FOLDER = join(homedir(), ".andys-pia", "keys");
 
-const KEY_FILE = /^(.+)_(appkey|appsecret)\.txt$/i;
+// 키움 안내문에는 appsecret 이라고 나오지만 실제 파일 이름은 secretkey 다 (2026-12-26 확인).
+const KEY_FILE = /^(.+)_(?:(appkey)|secretkey|appsecret)\.txt$/i;
 const KEY_TEXT = /^[\x21-\x7e]{20,}$/; // 공백 없는 한 덩어리
 
 /**
@@ -26,15 +27,16 @@ export function loadKeys(folder = KEY_FOLDER) {
   for (const file of readdirSync(folder)) {
     const match = KEY_FILE.exec(file);
     if (match === null) continue;
-    const [, account, kind] = match;
-    pairs.set(account, { ...pairs.get(account), [kind.toLowerCase()]: readKey(join(folder, file), account) });
+    const [, account, isAppKey] = match;
+    const field = isAppKey ? "appKey" : "secretKey";
+    pairs.set(account, { ...pairs.get(account), [field]: readKey(join(folder, file), account) });
   }
 
-  return [...pairs].map(([account, { appkey, appsecret }]) => {
-    if (!appkey || !appsecret) {
-      throw new Error(`${maskAccount(account)} 계좌의 appkey 와 appsecret 파일이 모두 있어야 합니다.`);
+  return [...pairs].map(([account, { appKey, secretKey }]) => {
+    if (!appKey || !secretKey) {
+      throw new Error(`${maskAccount(account)} 계좌의 appkey 와 secretkey 파일이 모두 있어야 합니다.`);
     }
-    return { appKey: appkey, secretKey: appsecret, label: maskAccount(account) };
+    return { appKey, secretKey, label: maskAccount(account) };
   });
 }
 

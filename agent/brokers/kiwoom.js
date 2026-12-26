@@ -56,9 +56,11 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
   }
 
   return {
+    /** 키움은 계좌번호 8자리 뒤에 분류용 2자리를 붙여 준다. 앞의 8자리만 쓴다. */
     async getAccountNumber() {
       const [page] = await read(READS.accountNumber);
-      return String(page.acctNo ?? "");
+      if (!/^\d{10}$/.test(page.acctNo)) throw new Error("키움이 준 계좌번호의 형식이 다릅니다.");
+      return page.acctNo.slice(0, 8);
     },
 
     /** 국내 주식과 ETF. 미국 주식은 포함되지 않는다. */

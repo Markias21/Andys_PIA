@@ -3,7 +3,7 @@
 .env.*
 !.env.example
 
-# 증권사에서 내려받은 키 파일 (키움: 계좌번호_appkey.txt, 계좌번호_appsecret.txt)
+# 증권사에서 내려받은 키 파일 (키움: 계좌번호_appkey.txt, 계좌번호_secretkey.txt)
 *appkey*.txt
 *appsecret*.txt
 *secretkey*.txt

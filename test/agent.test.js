@@ -90,6 +90,11 @@ test("오류 문구에 키와 토큰이 드러나지 않는다", async () => {
   });
 });
 
+test("계좌번호 뒤의 분류용 두 자리를 뗀다", async () => {
+  const { options } = fakeKiwoom({ ka00001: [{ ...OK, acctNo: "1234567811" }] });
+  assert.equal(await (await connect(KEYS, options)).getAccountNumber(), "12345678");
+});
+
 test("조회 API 만 부르고, 키는 키움 주소로만 보낸다", async () => {
   const { calls, options } = fakeKiwoom({
     ka00001: [{ ...OK, acctNo: "1234567811" }],
@@ -113,10 +118,15 @@ test("키 파일을 계좌별로 짝지어 읽고, 빠진 파일은 끝 네 자�
     writeFileSync(join(folder, "1234567890_appkey.txt"), "\uFEFFfake-app-key-0123456789\r\n");
     assert.throws(() => loadKeys(folder), (error) => /\*\*\*\*7890/.test(error.message) && !/123456/.test(error.message));
 
-    writeFileSync(join(folder, "1234567890_appsecret.txt"), "fake-secret-key-0123456789");
-    assert.deepEqual(loadKeys(folder), [
-      { appKey: "fake-app-key-0123456789", secretKey: "fake-secret-key-0123456789", label: "****7890" },
-    ]);
+    // 키움이 실제로 주는 이름과 안내문에 나오는 이름을 모두 받는다.
+    for (const kind of ["secretkey", "appsecret"]) {
+      const path = join(folder, `1234567890_${kind}.txt`);
+      writeFileSync(path, "fake-secret-key-0123456789");
+      assert.deepEqual(loadKeys(folder), [
+        { appKey: "fake-app-key-0123456789", secretKey: "fake-secret-key-0123456789", label: "****7890" },
+      ]);
+      rmSync(path);
+    }
   } finally {
     rmSync(folder, { recursive: true });
   }
