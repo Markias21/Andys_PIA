@@ -9,7 +9,7 @@ export function seriesColor(index) {
   return `var(--series-${(index % SERIES_COUNT) + 1})`;
 }
 
-function element(tag, attributes) {
+export function svgElement(tag, attributes) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [key, value] of Object.entries(attributes)) {
     node.setAttribute(key, String(value));
@@ -35,7 +35,7 @@ export function donut(segments, options = {}) {
 
   const radius = (size - thickness) / 2;
   const circumference = 2 * Math.PI * radius;
-  const svg = element("svg", {
+  const svg = svgElement("svg", {
     width: size,
     height: size,
     viewBox: `0 0 ${size} ${size}`,
@@ -46,7 +46,7 @@ export function donut(segments, options = {}) {
   const center = size / 2;
 
   svg.appendChild(
-    element("circle", {
+    svgElement("circle", {
       cx: center,
       cy: center,
       r: radius,
@@ -66,7 +66,7 @@ export function donut(segments, options = {}) {
   for (const segment of segments) {
     const length = (segment.value / total) * circumference;
     if (length <= 0) continue;
-    const arc = element("circle", {
+    const arc = svgElement("circle", {
       cx: center,
       cy: center,
       r: radius,
@@ -172,15 +172,15 @@ export function lineChart(points, { formatValue }) {
   const spots = points.map((point, index) => ({ ...point, x: x(times[index]), y: y(values[index]) }));
 
   const line = spots.map((spot) => `${spot.x},${spot.y}`).join(" L");
-  const svg = element("svg", {
+  const svg = svgElement("svg", {
     viewBox: `0 0 ${LINE_WIDTH} ${LINE_HEIGHT}`,
     preserveAspectRatio: "none",
     "aria-hidden": "true",
   });
   svg.append(
-    element("path", { class: "line-chart__area", d: `M0,${LINE_HEIGHT} L${line} L${LINE_WIDTH},${LINE_HEIGHT} Z` }),
+    svgElement("path", { class: "line-chart__area", d: `M0,${LINE_HEIGHT} L${line} L${LINE_WIDTH},${LINE_HEIGHT} Z` }),
     ...lineRuns(spots).map((run) =>
-      element("path", {
+      svgElement("path", {
         class: `line-chart__line${run.isEstimate ? " line-chart__line--estimate" : ""}`,
         d: `M${run.spots.map((spot) => `${spot.x},${spot.y}`).join(" L")}`,
       }),

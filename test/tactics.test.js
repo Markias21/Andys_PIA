@@ -1,0 +1,63 @@
+/** 전술 메뉴의 입력 검증, 이름, 조합 탐색. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { DEFAULT_COMBO, comboName, exposureName, findMixes, isSameCombo, parseCombo, rulesToCompare } from "../public/core/tactics.js";
+import { logTicks, niceTicks } from "../public/plots.js";
+
+const withChanges = (changes) => parseCombo({ ...DEFAULT_COMBO, ...changes });
+
+test("입력칸의 문자열과 저장한 숫자를 모두 읽는다", () => {
+  assert.ok(isSameCombo(parseCombo(DEFAULT_COMBO).combo, DEFAULT_COMBO));
+  const { combo } = withChanges({ weights: ["33.3", " 33.3", "33.4", "0", "0"], cost: "0.1" });
+  assert.deepEqual([combo.weights, combo.cost], [[33.3, 33.3, 33.4, 0, 0], 0.1]); // 소수를 더해도 정확히 100 이다
+});
+
+test("잘못된 조합은 이유를 알려준다", () => {
+  assert.match(withChanges({ weights: ["60", "10", "20", "5", "0"] }).problem, /95%/);
+  assert.match(withChanges({ weights: ["110", "-10", "0", "0", "0"] }).problem, /0에서 100/);
+  assert.match(withChanges({ weights: ["", "10", "20", "10", "0"] }).problem, /0에서 100/);
+  assert.match(withChanges({ stock: "dow" }).problem, /지수/);
+  assert.match(withChanges({ exposure: { ...DEFAULT_COMBO.exposure, stock: { usd: "50", hedged: "40" } } }).problem, /미국 주식/);
+  assert.match(withChanges({ exposure: { ...DEFAULT_COMBO.exposure, gold: { krw: 100 } } }).problem, /금/); // 고를 수 없는 방식
+  assert.match(withChanges({ rule: { ...DEFAULT_COMBO.rule, band: "0" } }).problem, /범위/);
+  assert.match(withChanges({ cost: "x" }).problem, /비용/);
+  for (const broken of [null, {}, { weights: "60" }, 3]) assert.ok(parseCombo(broken).problem);
+});
+
+test("조합의 이름에는 기본값과 다른 설정만 붙는다", () => {
+  assert.equal(comboName(DEFAULT_COMBO), "60/10/20/10/0");
+  const changed = { ...DEFAULT_COMBO, stock: "ndx", rule: { kind: "band", band: 15, check: "december" }, cost: 0.1 };
+  assert.equal(comboName(changed), "60/10/20/10/0 · 나스닥100 · ±15% 12월 확인 · 비용 0.1%");
+  assert.equal(exposureName({ hedged: 50, usd: 50 }), "환노출 50% + 환헤지 50%");
+});
+
+test("쓰이지 않는 범위가 달라도 같은 규칙이면 같은 조합이다", () => {
+  const never = (band) => ({ ...DEFAULT_COMBO, rule: { kind: "none", band, check: "monthly" } });
+  assert.ok(isSameCombo(never(10), never(20)));
+  assert.ok(!isSameCombo(never(10), DEFAULT_COMBO));
+});
+
+test("규칙 비교에는 직접 정한 범위도 순서에 맞게 들어간다", () => {
+  assert.equal(rulesToCompare({ band: 20 }).length, 12);
+  assert.deepEqual(rulesToCompare({ band: 12 }).slice(0, 3).map(({ band }) => band), [10, 12, 15]);
+});
+
+test("조건에 맞는 조합을 좋은 순서로 찾고, 여러 기준을 모두 만족하는 것만 남길 수 있다", () => {
+  const mixes = [[0.55, 0.15, 0.3, 0, 0], [0.6, 0.1, 0.3, 0, 0], [0.7, 0.1, 0.2, 0, 0], [0.9, 0.1, 0, 0, 0]];
+  const won = { sharpe: [0.7, 0.8, NaN, 0.9], cagr: [0.08, 0.07, 0.09, 0.1], mdd: [-0.2, -0.25, -0.1, -0.2] };
+  const dollar = { ...won, mdd: [-0.2, -0.3, -0.2, -0.2] };
+  const all = [0, 100];
+  const conditions = { ranges: [[55, 70], all, all, all, all], maxLoss: 25, sort: "sharpe" };
+  assert.deepEqual(findMixes(mixes, conditions, won, [won]), [1, 0, 2]); // 55% 와 -25% 는 경계여도 들어가고, 계산할 수 없는 값은 마지막이다
+  assert.deepEqual(findMixes(mixes, { ...conditions, sort: "mdd" }, won, [won, dollar]), [2, 0]);
+});
+
+test("축의 눈금은 값을 모두 감싸고 읽기 쉬운 단위로 떨어진다", () => {
+  const ticks = niceTicks(-0.291, 0);
+  assert.deepEqual(ticks.map((tick) => tick.toFixed(1)), ["-0.3", "-0.2", "-0.1", "0.0"]);
+  assert.deepEqual(logTicks(0.9, 9), [1, 2, 5]);
+  assert.deepEqual(logTicks(0.9, 800), [1, 10, 100]);
+  assert.ok(niceTicks(0.05, 0.05).length >= 2);
+});

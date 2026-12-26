@@ -1,0 +1,265 @@
+/**
+ * 자산배분 백테스트. 월별 수익률로 과거의 성과를 계산한다.
+ *
+ * 통계 계산이고 참고 구현의 결과와 맞추어야 하므로 여기서만 부동소수점을 쓴다.
+ * 실제 금액, 수량, 주문을 계산하는 데 쓰지 않는다.
+ *
+ * 저장소나 네트워크에 의존하지 않는 순수 계산 모듈이다. 모든 값은 월말 기준이고, 비중과 수익률은 소수다(5% = 0.05).
+ */
+
+/** 비중 배열의 순서. 데이터와 저장한 조합이 모두 이 순서를 따른다. */
+export const ASSETS = ["stock", "gold", "bond10", "bond2", "cash"];
+
+const DOLLAR_SERIES = { gold: "gold", bond10: "ust10", bond2: "ust2", cash: "cash" };
+const WON_SERIES = { bond10: "ktb10", bond2: "ktb2", cash: "krf" };
+/** 금이 크게 오른 두 시기. '금 불리한 가정'에서는 이때의 금 수익률을 현금 수익률로 바꾼다. */
+const GOLD_BULL_MARKETS = [
+  ["1971-08", "1980-01"],
+  ["2001-04", "2011-08"],
+];
+
+const MONTHS_PER_YEAR = 12;
+const DECEMBER = "12";
+const BAND_TOLERANCE = 1e-12; // 정확히 기준만큼 벗어난 것을 계산 오차로 놓치지 않는다
+const MIN_DEVIATION = 1e-9; // 표준편차가 이보다 작으면 변하지 않는 자산으로 본다
+
+/* ── 수익률 ─────────────────────────────────────────────────── */
+
+/**
+ * 한 기준의 월별 수익률.
+ * @param {object} data public/data/tactics.json
+ * @param {{scenario: "usd" | "goldStress" | "krw", stock: "sp" | "nqtr" | "ndx",
+ *          exposure: Record<string, Partial<Record<"usd" | "hedged" | "krw", number>>>}} options
+ *        exposure 는 자산군별 환 노출의 비율(합계 1). 원화 기준에서만 쓴다.
+ * @returns {{returns: number[][], riskFree: number[], months: string[]}} returns 의 안쪽 배열은 ASSETS 순서다
+ */
+export function returnPanel(data, { scenario, stock, exposure }) {
+  const { usd, krw, krwStart, months } = data;
+  const dollar = (asset, t) => usd[asset === "stock" ? stock : DOLLAR_SERIES[asset]][t];
+
+  if (scenario !== "krw") {
+    const isReplaced = (asset, month) =>
+      scenario === "goldStress" && asset === "gold" && GOLD_BULL_MARKETS.some(([from, to]) => month >= from && month <= to);
+    return {
+      returns: months.map((month, t) => ASSETS.map((asset) => (isReplaced(asset, month) ? usd.cash[t] : dollar(asset, t)))),
+      riskFree: usd.cash,
+      months,
+    };
+  }
+
+  const wonMonths = months.slice(krwStart);
+  const returnIn = {
+    usd: (asset, i) => (1 + dollar(asset, krwStart + i)) * (1 + krw.fx[i]) - 1,
+    hedged: (asset, i) => dollar(asset, krwStart + i) + krw.krf[i] - usd.cash[krwStart + i],
+    krw: (asset, i) => krw[WON_SERIES[asset]][i],
+  };
+  const mixed = (asset, i) =>
+    Object.entries(exposure[asset]).reduce((total, [kind, share]) => (share > 0 ? total + share * returnIn[kind](asset, i) : total), 0);
+  return { returns: wonMonths.map((_, i) => ASSETS.map((asset) => mixed(asset, i))), riskFree: krw.krf, months: wonMonths };
+}
+
+/* ── 리밸런싱 ───────────────────────────────────────────────── */
+
+/**
+ * @typedef {{kind: "band", band: number, check: "monthly" | "december"} | {kind: "december"} | {kind: "none"}} Rule
+ *          band 는 목표에 대한 상대 범위다. 0.2 이고 목표가 60% 면 48~72% 를 벗어날 때 되돌린다.
+ */
+
+/**
+ * 한 조합을 처음부터 끝까지 굴린다.
+ * @param {{returns: number[][], months: string[]}} panel
+ * @param {number[]} weights 합계 1
+ * @param {{rule: Rule, cost: number}} options cost 는 매매한 비중(판 것과 산 것의 합)에 곱하는 비용
+ * @param {(t: number, weights: Float64Array, isRebalanced: boolean) => void} [onMonth] 되돌리기 전의 월말 비중을 받는다
+ * @returns {{values: Float64Array, rebalances: number}} values[0] 은 시작값 1 이고 values[t + 1] 이 months[t] 의 월말 값이다
+ */
+export function simulate({ returns, months }, weights, { rule, cost }, onMonth) {
+  const current = Float64Array.from(weights);
+  const values = new Float64Array(returns.length + 1);
+  values[0] = 1;
+  let value = 1;
+  let rebalances = 0;
+
+  for (let t = 0; t < returns.length; t++) {
+    let total = 0;
+    for (let j = 0; j < current.length; j++) {
+      current[j] *= 1 + returns[t][j];
+      total += current[j];
+    }
+    value *= total;
+    for (let j = 0; j < current.length; j++) current[j] /= total;
+
+    const isRebalanced = needsRebalance(current, weights, rule, months[t]);
+    onMonth?.(t, current, isRebalanced);
+    if (isRebalanced) {
+      rebalances++;
+      if (cost > 0) value *= 1 - cost * tradedShare(current, weights);
+      current.set(weights);
+    }
+    values[t + 1] = value;
+  }
+  return { values, rebalances };
+}
+
+function needsRebalance(current, weights, rule, month) {
+  if (rule.kind === "none") return false;
+  const isDecember = month.endsWith(DECEMBER);
+  if (rule.kind === "december") return isDecember;
+  if (rule.check === "december" && !isDecember) return false;
+  for (let j = 0; j < weights.length; j++) {
+    if (weights[j] > 0 && Math.abs(current[j] / weights[j] - 1) >= rule.band - BAND_TOLERANCE) return true;
+  }
+  return false;
+}
+
+function tradedShare(current, weights) {
+  let traded = 0;
+  for (let j = 0; j < weights.length; j++) traded += Math.abs(current[j] - weights[j]);
+  return traded;
+}
+
+/* ── 지표 ───────────────────────────────────────────────────── */
+
+/** 표와 순위에 쓰는 핵심 지표. 계산할 수 없는 값은 NaN 이다. */
+function coreMetrics(values, riskFree) {
+  const count = values.length - 1;
+  let [excessSum, excessSquares, sum, squares, lossSquares] = [0, 0, 0, 0, 0];
+  let [peak, peakAt, mdd, mddPeak, mddTrough] = [values[0], 0, 0, 0, 0];
+  for (let t = 1; t <= count; t++) {
+    const monthly = values[t] / values[t - 1] - 1;
+    const excess = monthly - riskFree[t - 1];
+    sum += monthly;
+    squares += monthly * monthly;
+    excessSum += excess;
+    excessSquares += excess * excess;
+    if (excess < 0) lossSquares += excess * excess;
+    if (values[t] > peak) [peak, peakAt] = [values[t], t];
+    const drawdown = values[t] / peak - 1;
+    if (drawdown < mdd) [mdd, mddPeak, mddTrough] = [drawdown, peakAt, t];
+  }
+  const deviation = (total, totalSquares) => Math.sqrt(Math.max(totalSquares - (total * total) / count, 0) / (count - 1));
+  const perYear = Math.sqrt(MONTHS_PER_YEAR);
+  const ratio = (risk) => (risk > MIN_DEVIATION ? (excessSum / count / risk) * perYear : NaN);
+  return {
+    cagr: (values[count] / values[0]) ** (MONTHS_PER_YEAR / count) - 1,
+    volatility: deviation(sum, squares) * perYear,
+    sharpe: ratio(deviation(excessSum, excessSquares)),
+    sortino: ratio(Math.sqrt(lossSquares / count)),
+    mdd,
+    mddPeak,
+    mddTrough,
+  };
+}
+
+/**
+ * 한 조합의 모든 지표.
+ * @returns {object} 달은 "2026-11" 형식이다. 아직 회복하지 못했으면 mddRecovery 가 null, 기간이 모자라면 이동 구간이 null 이다.
+ */
+export function measure({ values, rebalances }, { riskFree, months }) {
+  const core = coreMetrics(values, riskFree);
+  const monthAt = (index) => (index === 0 ? previousMonth(months[0]) : months[index - 1]);
+  const recovery = values.findIndex((value, index) => index >= core.mddTrough && value >= values[core.mddPeak]);
+  const years = calendarYears(values, months);
+  const byReturn = [...years].sort((a, b) => a.value - b.value);
+  const yearCount = months.length / MONTHS_PER_YEAR;
+  return {
+    ...core,
+    calmar: core.mdd < 0 ? core.cagr / -core.mdd : NaN,
+    mddPeak: monthAt(core.mddPeak),
+    mddTrough: monthAt(core.mddTrough),
+    mddRecovery: recovery === -1 ? null : monthAt(recovery),
+    worstYear: byReturn[0],
+    bestYear: byReturn.at(-1),
+    positiveYears: years.filter(({ value }) => value > 0).length / years.length,
+    rolling3: rangeOf(rollingReturns(values, 3)),
+    rolling5: rangeOf(rollingReturns(values, 5)),
+    rolling10: rangeOf(rollingReturns(values, 10)),
+    rebalances,
+    yearsPerRebalance: rebalances > 0 ? yearCount / rebalances : null,
+  };
+}
+
+export function previousMonth(month) {
+  const [year, number] = month.split("-").map(Number);
+  return number === 1 ? `${year - 1}-12` : `${year}-${String(number - 1).padStart(2, "0")}`;
+}
+
+/** 달력 연도별 수익률. 첫해와 마지막 해는 일부 기간일 수 있다. */
+export function calendarYears(values, months) {
+  const years = [];
+  let start = values[0];
+  months.forEach((month, t) => {
+    const year = month.slice(0, 4);
+    if (months[t + 1]?.startsWith(year)) return;
+    years.push({ year, value: values[t + 1] / start - 1 });
+    start = values[t + 1];
+  });
+  return years;
+}
+
+/** 이동 구간의 연수익률. n 번째 값은 시작한 뒤 (years × 12 + n) 개월째에 끝나는 구간이다. */
+export function rollingReturns(values, years) {
+  const span = years * MONTHS_PER_YEAR;
+  return Array.from({ length: Math.max(values.length - span, 0) }, (_, n) => (values[n + span] / values[n]) ** (1 / years) - 1);
+}
+
+function rangeOf(returns) {
+  if (returns.length === 0) return null;
+  const sorted = [...returns].sort((a, b) => a - b);
+  const middle = sorted.length / 2;
+  const median = Number.isInteger(middle) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[Math.floor(middle)];
+  return { min: sorted[0], median, max: sorted.at(-1) };
+}
+
+/** 고점 대비 하락률. */
+export function drawdowns(values) {
+  let peak = values[0];
+  return Array.from(values, (value) => {
+    peak = Math.max(peak, value);
+    return value / peak - 1;
+  });
+}
+
+/** 자산군끼리의 월수익률 상관계수. 값이 변하지 않는 자산은 NaN 이다. */
+export function correlations({ returns }) {
+  const centered = ASSETS.map((_, j) => {
+    const mean = returns.reduce((total, row) => total + row[j], 0) / returns.length;
+    return returns.map((row) => row[j] - mean);
+  });
+  const product = (a, b) => a.reduce((total, value, t) => total + value * b[t], 0);
+  return centered.map((a) =>
+    centered.map((b) => {
+      const scale = Math.sqrt(product(a, a) * product(b, b));
+      return scale > MIN_DEVIATION ** 2 ? product(a, b) / scale : NaN;
+    }),
+  );
+}
+
+/* ── 전체 조합 ──────────────────────────────────────────────── */
+
+const GRID_UNITS = 20; // 5% 단위
+
+/** 5% 단위로 만들 수 있는 모든 비중. 순서는 언제나 같다. */
+export function weightGrid() {
+  const mixes = [];
+  const fill = (chosen, left) => {
+    if (chosen.length === ASSETS.length - 1) {
+      mixes.push([...chosen, left].map((units) => units / GRID_UNITS));
+      return;
+    }
+    for (let units = 0; units <= left; units++) fill([...chosen, units], left - units);
+  };
+  fill([], GRID_UNITS);
+  return mixes;
+}
+
+/** 전체 조합에서 비교하는 지표. */
+export const SCAN_METRICS = ["cagr", "volatility", "sharpe", "mdd"];
+
+/** mixes[from] 부터 mixes[to - 1] 까지 계산해 results 의 같은 자리에 적는다. 나누어 부르면 진행률을 알 수 있다. */
+export function scanMixes(panel, mixes, options, results, from, to) {
+  for (let index = from; index < to; index++) {
+    const metrics = coreMetrics(simulate(panel, mixes[index], options).values, panel.riskFree);
+    for (const key of SCAN_METRICS) results[key][index] = metrics[key];
+  }
+}

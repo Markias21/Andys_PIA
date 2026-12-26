@@ -1,0 +1,155 @@
+/** 백테스트 엔진. 기대값은 참고 구현(Python 과 engine.js)으로 계산해 둔 것이다. */
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { SCAN_METRICS, correlations, drawdowns, measure, returnPanel, rollingReturns, scanMixes, simulate, weightGrid } from "../public/core/backtest.js";
+import { DEFAULT_COMBO, PRESETS, SCENARIOS, evaluate, weightsText } from "../public/core/tactics.js";
+
+const DATA = JSON.parse(readFileSync(new URL("../public/data/tactics.json", import.meta.url), "utf8"));
+const RETURN_TOLERANCE = 0.0005; // 0.05%p
+const RATIO_TOLERANCE = 0.01;
+const BAND = { kind: "band", band: 0.2, check: "monthly" };
+
+function assertNear(actual, expected, tolerance, name) {
+  assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: ${actual} 은 ${expected} 이어야 한다`);
+}
+const measured = (combo, scenario) => evaluate(DATA, { ...DEFAULT_COMBO, ...combo }, scenario).metrics;
+
+/** 월별 수익률을 직접 적은 작은 기간. */
+function tiny(returns, firstMonth = 1) {
+  const months = returns.map((_, index) => `2020-${String(firstMonth + index).padStart(2, "0")}`);
+  return { returns, months, riskFree: returns.map(() => 0) };
+}
+
+test("데이터의 열은 모두 달의 수와 길이가 같고 빈 값이 없다", () => {
+  for (const values of Object.values(DATA.usd)) assert.equal(values.length, DATA.months.length);
+  for (const values of Object.values(DATA.krw)) assert.equal(values.length, DATA.months.length - DATA.krwStart);
+  assert.ok([DATA.usd, DATA.krw].flatMap(Object.values).flat().every(Number.isFinite));
+  assert.equal(DATA.months[DATA.krwStart], "2000-11");
+});
+
+test("프리셋의 연수익률, 샤프지수, MDD 가 검증한 값과 같다", () => {
+  const expected = {
+    "60/10/20/10/0": { usd: [9.52, 0.58, -29.1], goldStress: [8.86, 0.51, -30.2], krw: [8.83, 0.71, -18.1] },
+    "60/10/15/15/0": { usd: [9.46, 0.57, -29.3], goldStress: [8.85, 0.52, -30.5], krw: [8.75, 0.7, -18.3] },
+    "60/15/15/10/0": { usd: [9.57, 0.58, -28.9], goldStress: [8.64, 0.49, -30.8], krw: [9.26, 0.75, -17.9] },
+    "60/15/10/15/0": { usd: [9.6, 0.58, -29.2], goldStress: [8.63, 0.49, -30.9], krw: [9.12, 0.73, -18.1] },
+    "50/15/15/15/5": { usd: [8.99, 0.59, -22.8], goldStress: [8.01, 0.48, -25.3], krw: [8.56, 0.77, -13.2] },
+  };
+  assert.deepEqual(PRESETS.map(({ weights }) => weightsText(weights)), Object.keys(expected));
+  for (const preset of PRESETS) {
+    for (const { code } of SCENARIOS) {
+      const name = `${weightsText(preset.weights)} ${code}`;
+      const [cagr, sharpe, mdd] = expected[weightsText(preset.weights)][code];
+      const metrics = measured(preset, code);
+      assertNear(metrics.cagr, cagr / 100, RETURN_TOLERANCE, `${name} 연수익률`);
+      assertNear(metrics.sharpe, sharpe, RATIO_TOLERANCE, `${name} 샤프지수`);
+      assertNear(metrics.mdd, mdd / 100, RETURN_TOLERANCE, `${name} MDD`);
+    }
+  }
+});
+
+test("원화 기준의 리밸런싱 횟수와 최악의 해가 검증한 값과 같다", () => {
+  const monthly = measured({}, "krw");
+  assert.equal(monthly.rebalances, 21);
+  assert.equal(monthly.worstYear.year, "2022");
+  assertNear(monthly.worstYear.value, -0.107, RETURN_TOLERANCE, "최악의 해");
+
+  const december = measured({ rule: { kind: "band", band: 20, check: "december" } }, "krw");
+  assert.equal(december.rebalances, 10);
+  assertNear(december.cagr, 0.0892, RETURN_TOLERANCE, "연수익률");
+  assertNear(december.sharpe, 0.717, RATIO_TOLERANCE, "샤프지수");
+  assertNear(december.mdd, -0.18, RETURN_TOLERANCE, "MDD");
+});
+
+test("주식 지수를 바꾼 결과가 참고 구현의 시험과 같다", () => {
+  const weights = [50, 15, 15, 20, 0];
+  const cases = [
+    ["usd", "sp", 0.09, 0.59, -0.225],
+    ["usd", "nqtr", 0.0957, 0.54, -0.399],
+    ["krw", "sp", 0.0874, 0.8, -0.132],
+    ["krw", "ndx", 0.0955, 0.63, -0.359],
+    ["goldStress", "sp", 0.0805, 0.49, -0.25],
+  ];
+  for (const [scenario, stock, cagr, sharpe, mdd] of cases) {
+    const metrics = measured({ weights, stock }, scenario);
+    assertNear(metrics.cagr, cagr, 0.0006, `${scenario} ${stock} 연수익률`);
+    assertNear(metrics.sharpe, sharpe, 0.006, `${scenario} ${stock} 샤프지수`);
+    assertNear(metrics.mdd, mdd, 0.0006, `${scenario} ${stock} MDD`);
+  }
+});
+
+test("원화 기준은 환 노출의 비율대로 수익률을 섞는다", () => {
+  const data = {
+    months: ["2020-01", "2020-02"],
+    krwStart: 1,
+    usd: { sp: [0, 0.1], gold: [0, 0], ust10: [0, 0], ust2: [0, 0], cash: [0, 0.001] },
+    krw: { fx: [0.05], krf: [0.003], ktb10: [0.02], ktb2: [0.01] },
+  };
+  const only = { gold: { usd: 1 }, bond10: { krw: 1 }, bond2: { hedged: 1 }, cash: { krw: 1 } };
+  const { returns, months } = returnPanel(data, { scenario: "krw", stock: "sp", exposure: { stock: { usd: 0.5, hedged: 0.5 }, ...only } });
+  assert.deepEqual(months, ["2020-02"]);
+  const expected = [(1.1 * 1.05 - 1 + 0.102) / 2, 0.05, 0.02, 0.002, 0.003];
+  returns[0].forEach((value, index) => assertNear(value, expected[index], 1e-12, `${index}번째 자산군`));
+});
+
+test("범위를 정확히 벗어난 달에 되돌리고, 규칙에 따라 12월에만 하거나 하지 않는다", () => {
+  // 50:50 에서 첫 자산이 50% 오르면 60:40 이 되어 목표의 ±20% 에 닿는다.
+  const panel = tiny([[0.5, 0], [0, 0]], 11);
+  const count = (rule) => simulate(panel, [0.5, 0.5], { rule, cost: 0 }).rebalances;
+  assert.equal(count(BAND), 1);
+  assert.equal(count({ ...BAND, band: 0.21 }), 0);
+  assert.equal(count({ ...BAND, check: "december" }), 1);
+  assert.equal(count({ kind: "december" }), 1);
+  assert.equal(count({ kind: "none" }), 0);
+  assert.equal(simulate(tiny([[0.5, 0]]), [1, 0], { rule: BAND, cost: 0 }).rebalances, 0); // 목표가 0 인 자산은 보지 않는다
+});
+
+test("매매 비용은 판 비중과 산 비중을 더해 곱한다", () => {
+  const { values } = simulate(tiny([[0.5, 0]]), [0.5, 0.5], { rule: BAND, cost: 0.01 });
+  assertNear(values[1], 1.25 * (1 - 0.01 * 0.2), 1e-12, "비용을 뺀 값");
+});
+
+test("MDD 의 고점, 저점, 회복한 달과 추가 지표를 구한다", () => {
+  const panel = tiny([[0.1], [-0.5], [0.2], [1]]);
+  const run = { values: Float64Array.from([1, 1.1, 0.55, 0.66, 1.32]), rebalances: 2 };
+  const metrics = measure(run, panel);
+  assertNear(metrics.mdd, -0.5, 1e-12, "MDD");
+  assert.deepEqual([metrics.mddPeak, metrics.mddTrough, metrics.mddRecovery], ["2020-01", "2020-02", "2020-04"]);
+  assertNear(metrics.calmar, metrics.cagr / 0.5, 1e-12, "칼마 지수");
+  assertNear(metrics.sortino, (0.8 / 4 / Math.sqrt(0.25 / 4)) * Math.sqrt(12), 1e-12, "소르티노 지수");
+  assert.deepEqual([metrics.positiveYears, metrics.rolling3, metrics.yearsPerRebalance], [1, null, 4 / 12 / 2]);
+  assert.equal(measure({ values: run.values.slice(0, 4), rebalances: 0 }, tiny([[0.1], [-0.5], [0.2]])).mddRecovery, null);
+});
+
+test("이동 구간과 하락률을 구한다", () => {
+  const values = Float64Array.from({ length: 38 }, (_, index) => 1.01 ** index);
+  const rolling = rollingReturns(values, 3);
+  assert.equal(rolling.length, 2);
+  assertNear(rolling[0], 1.01 ** 12 - 1, 1e-12, "3년 연수익률");
+  assert.deepEqual(rollingReturns(values, 5), []);
+  assert.deepEqual(drawdowns([1, 2, 1, 4]), [0, 0, -0.5, 0]);
+});
+
+test("상관계수는 자기 자신과 1 이고, 변하지 않는 자산은 계산하지 않는다", () => {
+  const matrix = correlations({ returns: [[0.1, -0.1, 0.1, 0, 0], [0.2, -0.2, 0, 0, 0], [0, 0, 0.2, 0, 0]] });
+  assertNear(matrix[0][0], 1, 1e-12, "자기 자신");
+  assertNear(matrix[0][1], -1, 1e-12, "반대로 움직이는 자산");
+  assert.ok(Number.isNaN(matrix[0][3]));
+});
+
+test("전체 조합은 10,626개이고, 나누어 계산해도 한 조합씩 계산한 값과 같다", () => {
+  const mixes = weightGrid();
+  assert.equal(mixes.length, 10626);
+  assert.ok(mixes.every((mix) => Math.abs(mix.reduce((total, weight) => total + weight, 0) - 1) < 1e-9));
+
+  const chosen = [[0.6, 0.1, 0.2, 0.1, 0], [0, 0, 0, 0, 1], [0.5, 0.15, 0.15, 0.15, 0.05]];
+  const panel = returnPanel(DATA, { scenario: "usd", stock: "sp" });
+  const results = Object.fromEntries(SCAN_METRICS.map((key) => [key, new Float64Array(chosen.length)]));
+  for (let index = 0; index < chosen.length; index++) scanMixes(panel, chosen, { rule: BAND, cost: 0 }, results, index, index + 1);
+  const metrics = measured({}, "usd");
+  for (const key of SCAN_METRICS) assert.equal(results[key][0], metrics[key]);
+  assert.ok(Number.isNaN(results.sharpe[1])); // 무위험 자산뿐이면 초과수익이 없다
+});

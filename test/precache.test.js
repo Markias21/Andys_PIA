@@ -29,13 +29,13 @@ function shippedFiles(directory = PUBLIC) {
   return readdirSync(directory).flatMap((entry) => {
     const path = join(directory, entry);
     if (statSync(path).isDirectory()) return shippedFiles(path);
-    return /\.(js|css)$/.test(entry) && !EXCLUDED.has(entry)
+    return /\.(js|css|json)$/.test(entry) && !EXCLUDED.has(entry)
       ? [`./${relative(PUBLIC, path).split(/[/\\]/).join("/")}`]
       : [];
   });
 }
 
-test("모든 js·css 파일이 사전 캐시 목록에 있다", () => {
+test("모든 js·css·json 파일이 사전 캐시 목록에 있다", () => {
   const precached = new Set(precacheEntries());
   const missing = shippedFiles().filter((file) => !precached.has(file));
 

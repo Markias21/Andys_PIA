@@ -5,6 +5,7 @@ import { ApiError } from "./core/errors.js";
 import { staleSymbols, symbolsOf } from "./core/snapshot.js";
 import { notificationState, turnOffNotifications, turnOnNotifications } from "./notifications.js";
 import { registerServiceWorker } from "./pwa.js";
+import * as tactics from "./tactics.js";
 import { el, emptyState, messageOf, toast } from "./ui.js";
 import { accountDetailView, accountFormView, accountListView } from "./views/accounts.js";
 import { authView } from "./views/auth.js";
@@ -13,6 +14,7 @@ import { homeView } from "./views/home.js";
 import { investmentFormView } from "./views/investmentForm.js";
 import { investmentDetailView, investmentItemsView, investmentListView } from "./views/investments.js";
 import { notificationCard } from "./views/notifications.js";
+import { tacticsView } from "./views/tactics/index.js";
 import { taxView } from "./views/tax.js";
 import { transactionsView } from "./views/transactions.js";
 
@@ -56,6 +58,7 @@ const ROUTES = [
     isForm: true,
   },
   { path: /^tax$/, view: () => taxView(snapshot, { onPlan: planRebuys, onCancel: cancelRebuys }) },
+  { path: /^tactics(?:\/(?:calc|charts|search|rules))?$/, view: () => tacticsView(currentPath(), tactics), isForm: true },
 ];
 
 function find(items, id) {
