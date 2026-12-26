@@ -7,7 +7,8 @@
 import { isZero } from "../../../public/core/decimal.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_ITEMS = 4; // 알림에 적는 자산군, 주문, 종목 수. 나머지는 앱에서 본다
+const MAX_ITEMS = 4; // 알림에 적는 자산군과 종목 수. 나머지는 앱에서 본다
+const MAX_ORDERS = 6;
 
 /** @typedef {"warning" | "undecided" | "unpriced"} Reason */
 
@@ -52,6 +53,20 @@ function unpricedHoldings({ classes }, now) {
     );
 }
 
+/** 절세를 위해 판 종목을 다시 사도 되는 날이 되었을 때의 알림. 이미 알린 종목은 뺀다. */
+export function rebuyNoticeFor(rebuys) {
+  const items = rebuys.filter(({ state, isNotified }) => state === "ready" && !isNotified);
+  if (items.length === 0) return null;
+  return {
+    holdingIds: items.map(({ holdingId }) => holdingId),
+    message: {
+      title: "절세를 위해 판 종목을 다시 살 때입니다",
+      body: summarize(items.map((item) => `${item.accountName}: ${item.name} ${Number(item.quantity)}주 매수`)),
+      path: "tax",
+    },
+  };
+}
+
 /* ── 문구 ───────────────────────────────────────────────────── */
 
 function warningMessage(investment, { now }) {
@@ -66,7 +81,7 @@ function warningMessage(investment, { now }) {
       tooMuchCash,
       summarize(deviated),
       ...orderLines(investment),
-      needsMoney(investment.plan) && "계좌에 옮기거나 넣어야 할 돈이 있습니다. 앱에서 확인해 주세요.",
+      needsMoney(investment.plan) && "환전하거나 계좌로 옮길 돈이 있습니다. 앱에서 순서를 확인해 주세요.",
       oldBalance(investment.accounts, now),
     ]
       .filter(Boolean)
@@ -93,7 +108,7 @@ function unpricedMessage({ id, name }, { unpriced }) {
 
 /** 계좌마다 한 줄. 예: "키움 ISA: 채권 ETF 3주 매도, 금 2g 매수" */
 function orderLines({ plan, accounts }) {
-  const shown = plan.orders.slice(0, MAX_ITEMS);
+  const shown = plan.orders.slice(0, MAX_ORDERS);
   const lines = accounts.flatMap(({ id, name, kind }) => {
     const own = shown.filter((order) => order.accountId === id);
     if (own.length === 0) return [];
@@ -107,8 +122,8 @@ function orderLines({ plan, accounts }) {
   return rest > 0 ? [...lines, `외 주문 ${rest}건`] : lines;
 }
 
-function needsMoney({ transfers, shortages }) {
-  return transfers.length + shortages.length > 0;
+function needsMoney({ exchanges, transfers, shortages }) {
+  return exchanges.length + transfers.length + shortages.length > 0;
 }
 
 /** PC 실행기가 하루 넘게 꺼져 있었다면 그 사이의 거래가 빠졌을 수 있다. */

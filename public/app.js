@@ -25,6 +25,7 @@ const chrome = [document.getElementById("topbar"), document.getElementById("tabb
 let isSignedIn = false;
 let snapshot = null;
 let lastAutoRefresh = 0;
+let isOutdated = false; // 새 버전이 배포되어 이 화면의 코드가 예전 것이 되었는지
 
 /* ── 경로 ───────────────────────────────────────────────────── */
 
@@ -54,7 +55,7 @@ const ROUTES = [
     view: (id) => investmentItemsView(investmentOf(id), { onAssign: assignHolding }),
     isForm: true,
   },
-  { path: /^tax$/, view: () => taxView(snapshot) },
+  { path: /^tax$/, view: () => taxView(snapshot, { onPlan: planRebuys, onCancel: cancelRebuys }) },
 ];
 
 function find(items, id) {
@@ -277,6 +278,19 @@ function notifications() {
   });
 }
 
+async function planRebuys(sales) {
+  try {
+    await api.planRebuys(sales);
+    await finish("다시 살 날짜와 수량을 알려 드리겠습니다.", "tax");
+  } catch (failure) {
+    toast(messageOf(failure));
+  }
+}
+
+function cancelRebuys() {
+  return removeAfterConfirm("다시 살 종목의 안내를 그만둘까요? 보유 자산의 기록은 바뀌지 않습니다.", () => api.cancelRebuys(), "안내를 그만두었습니다.", "tax");
+}
+
 /** @returns {Promise<boolean>} 저장했는지. 실패하면 화면이 이전 선택으로 되돌린다. */
 async function assignHolding(id, assignment) {
   try {
@@ -295,13 +309,21 @@ document.getElementById("logout-button").addEventListener("click", async () => {
   endSession();
 });
 window.addEventListener("hashchange", () => {
+  if (isOutdated) return window.location.reload();
   window.scrollTo(0, 0);
   render();
 });
 
-registerServiceWorker(function openFromNotification({ path }) {
-  // 알림을 보낸 뒤에 바뀌었을 수 있으므로 현황을 새로 읽는다.
-  snapshot = null;
-  navigate(path);
+registerServiceWorker({
+  onOpen({ path }) {
+    // 알림을 보낸 뒤에 바뀌었을 수 있으므로 현황을 새로 읽는다.
+    snapshot = null;
+    navigate(path);
+  },
+  onUpdate() {
+    // 예전 코드는 바뀐 데이터베이스와 맞지 않을 수 있다. 입력하던 내용을 잃지 않게 입력 화면에서는 나갈 때 바꾼다.
+    if (isSignedIn && !currentRoute()?.isForm) window.location.reload();
+    else isOutdated = true;
+  },
 });
 start();

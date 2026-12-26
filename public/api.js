@@ -23,7 +23,7 @@ export const api = {
 
   async loadSnapshot() {
     // NUMERIC 을 JSON 숫자로 받으면 부동소수점을 거치므로 문자열로 바꿔 받는다.
-    const [accounts, holdings, investments, classes, history, cashFlows] = await Promise.all([
+    const [accounts, holdings, investments, classes, rebuys, history, cashFlows] = await Promise.all([
       select("pia_accounts", { select: "*", order: "id" }),
       select("pia_holdings", {
         select:
@@ -39,11 +39,15 @@ export const api = {
         select: "id,investment_id,name,target_ratio::text",
         order: "position,id",
       }),
+      select("pia_rebuys", {
+        select: "holding_id,held_quantity::text,sell_quantity::text,planned_on,sold_on,bought_on,is_notified",
+        order: "holding_id",
+      }),
       optional("pia_daily_history", []),
       optional("pia_cash_flows", null),
     ]);
     const rates = await loadRates(holdings.map((holding) => holding.currency));
-    return buildSnapshot({ accounts, holdings, investments, classes, history, cashFlows }, rates);
+    return buildSnapshot({ accounts, holdings, investments, classes, rebuys, history, cashFlows }, rates);
   },
 
   /** 거래내역 한 쪽. 최근 것부터 준다. */
@@ -137,6 +141,23 @@ export const api = {
 
   async deleteInvestment(id) {
     await remove("pia_investments", byId(id));
+  },
+
+  /** 절세를 위해 팔았다가 다시 살 종목을 적어 둔다. 앞서 끝난 기록은 지운다. */
+  async planRebuys(sales) {
+    await this.cancelRebuys();
+    await insert(
+      "pia_rebuys",
+      sales.map(({ holdingId, heldQuantity, quantity }) => ({
+        holding_id: holdingId,
+        held_quantity: heldQuantity.toString(),
+        sell_quantity: quantity.toString(),
+      })),
+    );
+  },
+
+  async cancelRebuys() {
+    await remove("pia_rebuys", { holding_id: "not.is.null" });
   },
 };
 

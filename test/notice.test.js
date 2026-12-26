@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { dec } from "../public/core/decimal.js";
 import { buildSnapshot } from "../public/core/snapshot.js";
-import { noticeFor } from "../supabase/functions/pia-notify/notice.js";
+import { noticeFor, rebuyNoticeFor } from "../supabase/functions/pia-notify/notice.js";
 
 const NOW = Date.parse("2026-12-26T01:00:00Z");
 const RECENT = "2026-12-26T00:00:00Z";
@@ -45,6 +45,7 @@ function investmentWith(holdings, { syncedAt = RECENT, rates = RATES } = {}) {
     holdings,
     history: [],
     cashFlows: null,
+    rebuys: [],
   };
   return buildSnapshot(rows, rates).investments[0];
 }
@@ -58,11 +59,20 @@ test("경고가 되면 벗어난 자산군과 계좌별 주문을 한 번만 알
   assert.equal(message.title, "'장기' 리밸런싱이 필요합니다");
   assert.equal(
     message.body,
-    "주식 80% (목표 60%), 금 20% (목표 40%)\n종합: 종목 1 20주 매도\n" +
-      "계좌에 옮기거나 넣어야 할 돈이 있습니다. 앱에서 확인해 주세요.",
+    "주식 80% (목표 60%), 금 20% (목표 40%)\n종합: 종목 1 20주 매도\n금현물: 종목 2 20g 매수\n" +
+      "환전하거나 계좌로 옮길 돈이 있습니다. 앱에서 순서를 확인해 주세요.",
   );
   assert.equal(message.path, "investments/7");
   assert.deepEqual(noticeFor(split("80", "20"), "warning", NOW), { reason: "warning", message: null });
+});
+
+test("절세를 위해 판 종목은 다시 살 수 있는 날에 한 번만 알린다", () => {
+  const item = { holdingId: 5, accountName: "종합", name: "VOO", quantity: dec("3"), state: "ready", isNotified: false };
+  const { holdingIds, message } = rebuyNoticeFor([item, { ...item, holdingId: 6, state: "waiting" }]);
+  assert.deepEqual(holdingIds, [5]);
+  assert.equal(message.body, "종합: VOO 3주 매수");
+  assert.equal(message.path, "tax");
+  assert.equal(rebuyNoticeFor([{ ...item, isNotified: true }]), null);
 });
 
 test("현금은 기준 이상일 때만 알리고, 기준보다 적으면 목표가 0% 여도 알리지 않는다", () => {

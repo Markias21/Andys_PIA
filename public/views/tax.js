@@ -4,7 +4,8 @@ import { isZero } from "../core/decimal.js";
 import { CHECKED_ON, TAX_SOURCES } from "../core/taxRules.js";
 import { card, el, emptyState, help, linkButton, money, moneyIn, pageHead, quantityIn } from "../ui.js";
 
-export function taxView({ accounts, tax }) {
+/** @param {{onPlan: (sales: object[]) => void, onCancel: () => void}} handlers 추천대로 팔고 다시 살 종목의 안내를 시작하고 그만둔다. */
+export function taxView({ accounts, tax }, handlers) {
   if (accounts.length === 0) {
     return emptyState("먼저 계좌를 추가해 주세요", "계좌를 추가하면 세금을 줄이는 방법을 알려 드립니다.", linkButton("#/accounts/new", "계좌 추가"));
   }
@@ -16,7 +17,8 @@ export function taxView({ accounts, tax }) {
     el(
       "div",
       { class: "stack" },
-      tax.overseas.isRelevant && overseasCard(tax.overseas),
+      tax.rebuys.length > 0 && rebuyCard(tax, handlers),
+      tax.overseas.isRelevant && overseasCard(tax, handlers),
       tax.isas.map(isaCard),
       tax.isas.length === 0 && noIsaCard(),
       tax.funds.length > 0 && fundsCard(tax),
@@ -54,7 +56,7 @@ function fullDate(date) {
 
 /* ── 해외주식 ───────────────────────────────────────────────── */
 
-function overseasCard(status) {
+function overseasCard({ overseas: status, rebuys }, { onPlan }) {
   const { year, gain, tax, deductionLeft, unknownAccountNames, unknownCostNames, proposal } = status;
   const title = titleWithHelp(`${year}년 해외주식`, "해외주식 양도소득세");
   if (gain === null) {
@@ -69,7 +71,8 @@ function overseasCard(status) {
     row("올해 확정한 손익", money(gain), "올해 결제된 매도의 이익과 손실"),
     row("남은 공제", money(deductionLeft), "한 해 250만 원"),
     row("지금까지의 예상 세금", money(tax), `${year + 1}년 5월에 신고`),
-    proposal ? proposalOf(status) : hint(noProposalText(status)),
+    proposal && proposalOf(status, onPlan),
+    proposal === null && rebuys.length === 0 && hint(noProposalText(status)),
     unknownCostNames.length > 0 && hint(`매입가를 몰라 계산에 넣지 못한 종목: ${unknownCostNames.join(", ")}`),
     hint("PIA에 연결하지 않은 증권사에서 판 해외주식이 있으면 그 손익도 합쳐야 합니다."),
   );
@@ -87,34 +90,66 @@ const PROPOSAL_TEXT = {
   gain: "남은 공제만큼 이익을 확정하면 세금 없이 매입가를 높일 수 있습니다. 나중에 팔 때 낼 세금이 줄어듭니다.",
 };
 
-function proposalOf({ lastSale, proposal }) {
+function proposalOf({ lastSale, proposal }, onPlan) {
   return el(
     "div",
     { class: "group" },
     el("h3", { text: `추천 · 약 ${money(proposal.saving)} 절약` }),
     el("p", { text: PROPOSAL_TEXT[proposal.kind] }),
-    proposal.sales.map((sale) =>
-      el(
-        "div",
-        { class: "row" },
-        el(
-          "span",
-          { class: "row__name" },
-          el("span", { class: "action action--sell", text: "매도" }),
-          ` ${sale.name}`,
-          el("span", { class: "row__meta", text: `${sale.accountName} · 현재가 ${moneyIn(sale.price, sale.currency)}` }),
-        ),
-        el(
-          "span",
-          { class: "row__value" },
-          quantityIn(sale.quantity),
-          el("span", { class: "row__meta", text: `손익 ${money(sale.gain)}` }),
-        ),
-      ),
-    ),
+    proposal.sales.map((sale) => tradeRow("sell", sale, `현재가 ${moneyIn(sale.price, sale.currency)}`, `손익 ${money(sale.gain)}`)),
+    proposal.sales.map((sale) => tradeRow("buy", sale, "판 다음 거래일에 다시 매수")),
     notice(deadlineText(lastSale)),
-    notice("계속 보유하려면 다음 거래일에 같은 수량을 다시 사세요. 같은 날 다시 사면 증권사에 따라 손익이 다르게 계산될 수 있고, 그사이 가격이 바뀔 수 있습니다."),
+    el(
+      "div",
+      { class: "btn-row" },
+      el("button", { class: "btn", type: "button", text: "이대로 진행하기", onclick: () => onPlan(proposal.sales) }),
+    ),
+    hint("주문은 증권사 앱에서 직접 합니다. 진행하기를 누르면 판 것을 확인해서, 다시 사도 되는 날과 수량을 알려 드립니다. 그사이 가격이 바뀔 수 있습니다."),
+    hint("손익은 평균 매입가로 계산했습니다. 키움증권처럼 먼저 산 주식부터 판 것으로 계산하는 증권사에서는, 여러 번 나누어 산 종목의 실제 손익이 다를 수 있습니다."),
     hint("가족의 연말정산에 부양가족으로 올라 있다면 주의하세요. 공제 전 이익이 한 해 100만 원을 넘으면 부양가족에서 빠질 수 있습니다."),
+  );
+}
+
+function tradeRow(action, { accountName, name, quantity }, meta, valueMeta) {
+  return el(
+    "div",
+    { class: "row" },
+    el(
+      "span",
+      { class: "row__name" },
+      el("span", { class: `action action--${action}`, text: action === "buy" ? "매수" : "매도" }),
+      ` ${name}`,
+      el("span", { class: "row__meta", text: `${accountName} · ${meta}` }),
+    ),
+    el("span", { class: "row__value" }, quantityIn(quantity), valueMeta && el("span", { class: "row__meta", text: valueMeta })),
+  );
+}
+
+/* ── 팔고 다시 사기 ─────────────────────────────────────────── */
+
+const REBUY_ROW = {
+  planned: () => ["sell", "아직 팔지 않음"],
+  waiting: ({ rebuyFrom }) => ["buy", `${monthDay(rebuyFrom)} 밤부터 매수. 그 전에는 사지 마세요`],
+  ready: () => ["buy", "이제 다시 사도 됩니다"],
+  done: () => ["buy", "다시 샀습니다"],
+};
+
+function rebuyCard({ overseas, rebuys }, { onCancel }) {
+  const has = (state) => rebuys.some((item) => item.state === state);
+  const isDone = rebuys.every(({ state }) => state === "done");
+  return card(
+    "팔고 다시 사기",
+    rebuys.map((item) => tradeRow(...REBUY_ROW[item.state](item).toSpliced(1, 0, item))),
+    has("planned") && notice(deadlineText(overseas.lastSale)),
+    has("planned") && hint("판 것은 잔고로 확인합니다. PC 실행기를 켜 두거나, 직접 입력한 계좌라면 수량을 고쳐 주세요."),
+    has("waiting") && hint("밤은 미국 장이 열리는 시간입니다. 미국이 휴장하면 그다음 날에 사세요."),
+    isDone
+      ? hint("모두 마쳤습니다. 판 결과가 올해 손익에 들어오면 며칠 뒤에 다시 계산합니다.")
+      : el(
+          "div",
+          { class: "btn-row" },
+          el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "안내 그만두기", onclick: onCancel }),
+        ),
   );
 }
 

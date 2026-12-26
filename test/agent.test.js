@@ -181,7 +181,11 @@ test("거래가 없는 기간이라는 오류는 빈 목록으로 보고, 다른
 
 test("미국 주식의 손익은 원화로 묻고, 매입단가는 없으면 모르는 값으로 둔다", async () => {
   const { calls, options } = fakeKiwoom({
-    ust21530: [{ ...OK, result_list: [{ sell_dt: "20260611", stk_cd: "TSLA", pl_amt: "-85008.00" }] }],
+    ust21530: [
+      { ...OK, result_list: [] },
+      { ...OK, result_list: [{ sell_dt: "20260611", stk_cd: "TSLA", pl_amt: "-85008.00" }] },
+      { ...OK, result_list: [] },
+    ],
     kt00018: [
       {
         ...OK,
@@ -196,6 +200,10 @@ test("미국 주식의 손익은 원화로 묻고, 매입단가는 없으면 모
   const account = await connect(KEYS, options);
   const [gain] = await account.getOverseasGains("2026-01-01", "2026-12-26");
   assert.deepEqual([gain.date, gain.symbol, String(gain.amount)], ["2026-06-11", "TSLA", "-85008.00"]);
-  assert.deepEqual(calls.at(-1).body, { fc_krw_tp: "1", strt_dt: "20260101", end_dt: "20261226" });
+  // 한 번에 6개월까지만 조회할 수 있어 나누어 묻는다.
+  assert.deepEqual(
+    calls.filter(({ id }) => id === "ust21530").map(({ body }) => `${body.fc_krw_tp} ${body.strt_dt}~${body.end_dt}`),
+    ["1 20260101~20260530", "1 20260531~20261027", "1 20261028~20261226"],
+  );
   assert.deepEqual((await account.getStocks()).map(({ averageCost }) => averageCost && String(averageCost)), ["20000", null, null]);
 });

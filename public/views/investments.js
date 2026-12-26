@@ -1,6 +1,7 @@
 /** 투자: 목록과 상세. 패시브는 비중과 계좌별 주문안을, 액티브는 추이와 보유 종목을 보여준다. */
 
 import { donut, gapBar, legend } from "../chart.js";
+import { labelOf } from "../core/currency.js";
 import { ZERO, abs, compare, isZero } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
 import {
@@ -130,6 +131,13 @@ function banner({ level, unknownReason, undecided, classes }, base) {
       text: "목표 비중의 합이 100%가 아닙니다. 현금을 뺀 자산군의 합이 100%가 되도록 수정해 주세요.",
     });
   }
+  if (unknownReason === "rebuy") {
+    return el("a", {
+      class: "banner banner--caution",
+      href: "#/tax",
+      text: "절세를 위해 판 종목을 아직 다시 사지 않았습니다. 다시 산 뒤에 비중을 확인하고 주문안을 만듭니다.",
+    });
+  }
   if (level === "unknown") return el("p", { class: "banner banner--caution", text: UNKNOWN_TEXT[unknownReason] });
   return el("p", { class: `banner banner--${level}`, text: levelText(level, classes) });
 }
@@ -255,33 +263,34 @@ function planCard({ level, plan }, accounts, base) {
 
 function planSteps(plan, accounts, base) {
   const nameOf = (id) => accounts.get(id).name;
-  const accountIds = [...new Set(plan.orders.map((order) => order.accountId))];
+  const ordersOf = (id, action) =>
+    plan.orders
+      .filter((order) => order.accountId === id && order.action === action)
+      .map((order) => orderRow(order, accounts.get(id)));
   const notices = [
-    ...plan.transfers.map(
-      (item) =>
-        `'${nameOf(item.fromAccountId)}' 계좌에서 '${nameOf(item.toAccountId)}' 계좌로 ` +
-        `옮길 금액: ${moneyIn(item.amount, item.currency)} (${item.className} 매수용). ` +
-        "옮긴 돈이 두 계좌에 반영되면 매수할 수량이 나옵니다.",
-    ),
     ...plan.shortages.map(
       (item) =>
-        `'${nameOf(item.accountId)}' 계좌에 부족한 금액: ${moneyIn(item.amount, item.currency)} ` +
-        `(${item.className} 매수용). 이 금액이 있어야 목표 비중을 채울 수 있습니다.`,
+        `'${nameOf(item.accountId)}' 계좌에 ${moneyIn(item.amount, item.currency)}을 더 넣어야 ` +
+        `${item.name}을(를) 사서 ${item.className}의 목표 비중을 채울 수 있습니다.`,
     ),
+    plan.exchanges.length + plan.transfers.length > 0 &&
+      "위에서부터 차례로 진행해 주세요. 환전과 이체는 판 돈이 입금된 뒤(보통 2영업일)에 할 수 있습니다.",
   ];
 
   return [
-    ...accountIds.map((id) =>
+    ...accountsInOrder(plan).map((id) =>
       el(
         "div",
         { class: "group" },
         el("h3", { text: nameOf(id) }),
-        plan.orders
-          .filter((order) => order.accountId === id)
-          .map((order) => orderRow(order, accounts.get(id))),
+        ordersOf(id, "sell"),
+        plan.transfers.filter((item) => item.toAccountId === id).map((item) => moveRow("입금", `'${nameOf(item.fromAccountId)}' 계좌에서`, item)),
+        plan.exchanges.filter((item) => item.accountId === id).map((item) => moveRow("환전", `${labelOf(item.currency)} → ${labelOf(item.toCurrency)}`, item)),
+        plan.transfers.filter((item) => item.fromAccountId === id).map((item) => moveRow("이체", `'${nameOf(item.toAccountId)}' 계좌로`, item)),
+        ordersOf(id, "buy"),
       ),
     ),
-    ...notices.map((text) => el("p", { class: "notice", text })),
+    ...notices.filter(Boolean).map((text) => el("p", { class: "notice", text })),
     ...plan.missingTargets.map((name) =>
       el("a", {
         class: "notice",
@@ -290,6 +299,22 @@ function planSteps(plan, accounts, base) {
       }),
     ),
   ];
+}
+
+/** 돈을 보내는 계좌를 받는 계좌보다 먼저 보여준다. 그래야 위에서부터 차례로 할 수 있다. */
+function accountsInOrder({ orders, transfers }) {
+  const ids = [...new Set([...transfers.map((item) => item.fromAccountId), ...orders.map((order) => order.accountId)])];
+  const isReceiver = (id) => Number(transfers.some((item) => item.toAccountId === id));
+  return ids.sort((a, b) => isReceiver(a) - isReceiver(b));
+}
+
+function moveRow(label, text, { amount, currency }) {
+  return el(
+    "div",
+    { class: "row" },
+    el("span", { class: "row__name" }, el("span", { class: "action", text: label }), ` ${text}`),
+    el("span", { class: "row__value", text: `약 ${moneyIn(amount, currency)}` }),
+  );
 }
 
 function orderRow(order, account) {
@@ -302,7 +327,10 @@ function orderRow(order, account) {
       { class: "row__name" },
       el("span", { class: `action action--${order.action}`, text: isBuy ? "매수" : "매도" }),
       ` ${order.name}`,
-      el("span", { class: "row__meta", text: `현재가 ${moneyIn(order.price, order.currency)}` }),
+      el("span", {
+        class: "row__meta",
+        text: `현재가 ${moneyIn(order.price, order.currency)}${order.holdingId === null ? " · 이 계좌에서 처음 사는 종목" : ""}`,
+      }),
     ),
     el(
       "span",

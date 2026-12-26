@@ -166,6 +166,45 @@ create table if not exists public.pia_transactions (
 alter table public.pia_transactions add column if not exists traded_on date;
 create index if not exists idx_pia_transactions_account_date on public.pia_transactions (account_id, date);
 
+-- ── 절세를 위해 팔았다가 다시 사기 ─────────────────────────────
+-- 사용자가 추천대로 진행하기로 한 종목. 날짜는 모두 미국 동부 기준이다.
+create table if not exists public.pia_rebuys (
+    holding_id    bigint  primary key references public.pia_holdings (id) on delete cascade,
+    held_quantity numeric not null check (held_quantity > 0), -- 팔기 전의 수량. 다시 이만큼 가지면 끝난다
+    sell_quantity numeric not null check (sell_quantity > 0),
+    planned_on    date    not null default (now() at time zone 'America/New_York')::date,
+    sold_on       date,
+    bought_on     date,
+    is_notified   boolean not null default false
+);
+
+-- 실행기의 동기화와 사용자의 수정이 모두 보유 수량을 바꾸므로, 팔고 다시 산 날을 여기 한 곳에서 적는다.
+create or replace function public.pia_track_rebuy()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+    v_today date := (now() at time zone 'America/New_York')::date;
+begin
+    if new.quantity < old.quantity then
+        update public.pia_rebuys
+        set sold_on = v_today, is_notified = false
+        where holding_id = new.id and bought_on is null and new.quantity < held_quantity
+          and (sold_on is not null or extract(year from planned_on) = extract(year from v_today));
+    else
+        update public.pia_rebuys
+        set bought_on = v_today
+        where holding_id = new.id and bought_on is null and sold_on is not null and new.quantity >= held_quantity;
+    end if;
+    return null;
+end;
+$$;
+drop trigger if exists pia_track_rebuy on public.pia_holdings;
+create trigger pia_track_rebuy after update of quantity on public.pia_holdings
+    for each row when (new.quantity <> old.quantity) execute function public.pia_track_rebuy();
+
 -- ── 휴대폰 알림 ────────────────────────────────────────────────
 -- 알림을 켠 기기. 값은 브라우저의 푸시 구독에서 온다.
 create table if not exists public.pia_push_subscriptions (
@@ -204,6 +243,7 @@ alter table public.pia_holdings enable row level security;
 alter table public.pia_daily_snapshots enable row level security;
 alter table public.pia_transactions enable row level security;
 alter table public.pia_push_subscriptions enable row level security;
+alter table public.pia_rebuys enable row level security;
 alter table public.pia_notify_settings enable row level security; -- 정책이 없으므로 서버 함수만 읽을 수 있다
 
 drop policy if exists "own accounts" on public.pia_accounts;
@@ -257,6 +297,12 @@ create policy "own transactions" on public.pia_transactions
     for all
     using (exists (select 1 from public.pia_accounts a where a.id = account_id))
     with check (exists (select 1 from public.pia_accounts a where a.id = account_id));
+
+drop policy if exists "own rebuys" on public.pia_rebuys;
+create policy "own rebuys" on public.pia_rebuys
+    for all
+    using (exists (select 1 from public.pia_holdings h where h.id = holding_id))
+    with check (exists (select 1 from public.pia_holdings h where h.id = holding_id));
 
 -- ── 투자 저장 ─────────────────────────────────────────────────
 -- 같은 투자의 다른 계좌에서 이미 분류한 종목이나 통화는 같은 자산군에 넣는다.
@@ -486,9 +532,10 @@ $$;
 
 revoke all
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
-       public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions
+       public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions, public.pia_rebuys
     from anon;
 revoke all on public.pia_notify_settings from anon, authenticated;
+revoke execute on function public.pia_track_rebuy() from public, anon;
 revoke execute on function public.pia_apply_sync(bigint, jsonb, jsonb) from public, anon;
 revoke execute on function public.pia_record_daily(jsonb) from public, anon;
 revoke execute on function public.pia_daily_history() from public, anon;
@@ -501,7 +548,7 @@ revoke execute on function public.pia_save_investment(bigint, text, text, numeri
 grant usage on schema public to authenticated;
 grant select, insert, update, delete
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
-       public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions
+       public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions, public.pia_rebuys
     to authenticated;
 grant execute on function public.pia_apply_sync(bigint, jsonb, jsonb) to authenticated;
 grant execute on function public.pia_record_daily(jsonb) to authenticated, service_role;
@@ -514,8 +561,9 @@ grant execute on function public.pia_save_investment(bigint, text, text, numeric
 
 -- 알림 함수(pia-notify)가 쓰는 서버 전용 역할. 모든 사용자의 투자를 확인해야 하므로 RLS 를 거치지 않는다.
 grant usage on schema public to service_role;
-grant select on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings
+grant select on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings, public.pia_rebuys
     to service_role;
+grant update (is_notified) on public.pia_rebuys to service_role;
 grant update (price, price_updated_at) on public.pia_holdings to service_role;
 grant update (notified_reason) on public.pia_investments to service_role;
 grant select, insert, update on public.pia_daily_snapshots to service_role;

@@ -35,6 +35,7 @@ const PRECACHE = [
   "./core/investments.js",
   "./core/orderPlan.js",
   "./core/rebalance.js",
+  "./core/rebuys.js",
   "./core/snapshot.js",
   "./core/tax.js",
   "./core/taxRules.js",
@@ -72,7 +73,8 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => cache.addAll(PRECACHE))
+      // 브라우저가 잠시 보관한 예전 파일이 새 버전에 섞이지 않게 서버에서 받는다.
+      .then((cache) => cache.addAll(PRECACHE.map((path) => new Request(path, { cache: "reload" }))))
       .then(() => self.skipWaiting()),
   );
 });

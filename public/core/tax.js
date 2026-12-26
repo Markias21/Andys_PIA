@@ -166,8 +166,17 @@ function propose(holdings, gain) {
     const wanted = kind === "loss" && compare(multiply(fitting, item.size), left) < 0 ? add(fitting, ONE) : fitting;
     const quantity = minimum(wanted, item.shares);
     if (isZero(quantity)) continue;
-    const { accountId, accountName, name, currency, price, unitGain } = item;
-    sales.push({ accountId, accountName, name, currency, price, quantity, gain: roundMoney(multiply(unitGain, quantity)) });
+    const { id, accountName, name, currency, price, unitGain } = item;
+    sales.push({
+      holdingId: id,
+      accountName,
+      name,
+      currency,
+      price,
+      quantity,
+      heldQuantity: item.quantity,
+      gain: roundMoney(multiply(unitGain, quantity)),
+    });
     left = subtract(left, multiply(item.size, quantity));
   }
   if (sales.length === 0) return null;

@@ -83,7 +83,14 @@ function todoCard(snapshot) {
 }
 
 /** 해외주식의 절세 매매는 그해 안에만 할 수 있으므로 마감이 가까운 12월에만 알린다. */
-function taxTodos({ overseas: { proposal, isUrgent, lastSale } }) {
+function taxTodos({ overseas: { proposal, isUrgent, lastSale }, rebuys }) {
+  const namesOf = (state) => rebuys.filter((item) => item.state === state).map((item) => item.name).join(", ");
+  const steps = [
+    ["planned", "절세를 위해 팔기로 한 종목이 남아 있습니다"],
+    ["waiting", "절세를 위해 판 종목을 아직 다시 사지 마세요"],
+    ["ready", "절세를 위해 판 종목을 다시 살 때입니다"],
+  ].filter(([state]) => namesOf(state) !== "");
+  if (steps.length > 0) return steps.map(([state, text]) => ({ text: `${text}: ${namesOf(state)}`, href: "#/tax" }));
   if (proposal === null || !isUrgent) return [];
   const [, month, day] = lastSale.date.split("-").map(Number);
   return [

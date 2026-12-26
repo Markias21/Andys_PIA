@@ -7,6 +7,7 @@
  * 명세: https://openapi.kiwoom.com (주소와 확인한 날짜는 ARCHITECTURE.md 4장)
  */
 
+import { addDays } from "../../public/core/dates.js";
 import { ZERO, abs, dec, isZero } from "../../public/core/decimal.js";
 
 const HOST = "https://api.kiwoom.com";
@@ -25,6 +26,7 @@ const READS = {
   usDeposit: { path: US, id: "ust21160", body: {} },
 };
 const US_GAINS = { path: US, id: "ust21530", body: { fc_krw_tp: "1" }, isEmptyAllowed: true }; // 1: 원화
+const US_GAINS_DAYS = 150; // 한 번에 조회할 수 있는 기간은 6개월까지다
 
 /** 거래내역. 금현물 계좌만 API 와 항목 이름이 다르다. */
 const LEDGER = {
@@ -229,8 +231,13 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
      * date 는 증권사가 준 매도일자이고, 체결일인지 결제일인지는 명세에 없다.
      */
     async getOverseasGains(from, to) {
-      const body = { ...US_GAINS.body, strt_dt: compactDate(from), end_dt: compactDate(to) };
-      const pages = await read({ ...US_GAINS, body });
+      const pages = [];
+      for (let start = from; start <= to; start = addDays(start, US_GAINS_DAYS)) {
+        const last = addDays(start, US_GAINS_DAYS - 1);
+        const end = last < to ? last : to;
+        const body = { ...US_GAINS.body, strt_dt: compactDate(start), end_dt: compactDate(end) };
+        pages.push(...(await read({ ...US_GAINS, body })));
+      }
       return pages.flatMap((page) =>
         listOf(page, "result_list").map((row) => ({
           date: dashedDate(String(row.sell_dt).trim()),

@@ -15,7 +15,7 @@ import { buildSnapshot, symbolsOf } from "../../../public/core/snapshot.js";
 import { fetchQuotes, fetchRates } from "../pia-quotes/market.js";
 import { signedInUser } from "../pia-quotes/session.js";
 import { remove, rpc, select, update } from "./database.js";
-import { noticeFor } from "./notice.js";
+import { noticeFor, rebuyNoticeFor } from "./notice.js";
 import { buildPush, createSigningKey, isPushEndpoint, publicKeyOf } from "./webpush.js";
 
 const CORS = {
@@ -110,7 +110,15 @@ async function checkUser(userId: string, accounts: Row[], devices: Row[], signin
     }
     sent += delivered;
   }
-  return sent;
+  return sent + (await remindRebuys(snapshot.tax.rebuys, devices, signingKey));
+}
+
+async function remindRebuys(rebuys: Row[], devices: Row[], signingKey: object) {
+  const notice = rebuyNoticeFor(rebuys);
+  if (notice === null) return 0;
+  const delivered = await push(devices, notice.message, signingKey);
+  if (delivered > 0) await update("pia_rebuys", { holding_id: `in.(${notice.holdingIds})` }, { is_notified: true });
+  return delivered;
 }
 
 /**
@@ -144,10 +152,17 @@ async function loadSnapshot(accounts: Row[], investments: Row[]) {
       account_id: accountIds,
       order: "id",
     });
-  const assemble = (holdings: Row[], rates: Map<string, any>) =>
-    buildSnapshot({ accounts, holdings, investments, classes, history: [], cashFlows: null }, rates);
-
   const before = await loadHoldings();
+  const rebuys =
+    before.length === 0
+      ? []
+      : await select("pia_rebuys", {
+          select: "holding_id,held_quantity::text,sell_quantity::text,planned_on,sold_on,bought_on,is_notified",
+          holding_id: `in.(${before.map(({ id }: Row) => id)})`,
+        });
+  const assemble = (holdings: Row[], rates: Map<string, any>) =>
+    buildSnapshot({ accounts, holdings, investments, classes, rebuys, history: [], cashFlows: null }, rates);
+
   const currencies = [...new Set(before.map(({ currency }: Row) => currency))];
   const [quotes, rates] = await Promise.all([
     fetchQuotes(symbolsOf(assemble(before, new Map()))),

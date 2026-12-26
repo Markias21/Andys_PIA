@@ -103,7 +103,7 @@ const ACCOUNTS = [
 /** 받은 요청을 기록하는 가짜 저장소. */
 function fakeStore({ accounts = ACCOUNTS, holdings = [], rates = [["KRW", dec("1")], ["USD", dec("1400")]] } = {}) {
   const log = { gains: [], transactions: [], applied: [], errors: [], daily: [], linked: [], created: [] };
-  const rows = { accounts, holdings, investments: [], classes: [], history: [], cashFlows: [] };
+  const rows = { accounts, holdings, investments: [], classes: [], history: [], cashFlows: [], rebuys: [] };
   return {
     log,
     loadSnapshot: async () => buildSnapshot(rows, new Map(rates)),

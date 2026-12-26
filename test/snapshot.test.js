@@ -41,6 +41,7 @@ function rows(holdings) {
     holdings,
     history: [],
     cashFlows: [],
+    rebuys: [],
   };
 }
 
@@ -180,7 +181,8 @@ test("현금은 자산군을 정하지 않아도 들어가고, 자산군 비중�
   assert.deepEqual(investment.classes.map((item) => item.currentRatio.toString()), ["50.00", "50.00"]);
   assert.equal(investment.level, "ok");
   // 기준보다 적어도 지금 맞춘다면 현금을 모두 쓴다.
-  assert.deepEqual(investment.plan.orders.map(({ action, quantity }) => `${action} ${quantity}`), ["buy 2", "buy 1"]);
+  assert.deepEqual(investment.plan.orders.map(({ action, quantity }) => `${action} ${quantity}`), ["buy 2", "buy 2"]);
+  assert.deepEqual(investment.plan.transfers.map(({ amount }) => amount.toString()), ["100"]);
 });
 
 test("현금이 기준 이상이면 자산군이 목표와 같아도 경고이고, 기준은 바꿀 수 있다", () => {

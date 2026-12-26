@@ -6,10 +6,11 @@
  */
 
 import { BASE_CURRENCY } from "./currency.js";
-import { koreanDate } from "./dates.js";
+import { koreanDate, newYorkDate } from "./dates.js";
 import { ZERO, compare, dec, divide, isZero, multiply, sum } from "./decimal.js";
 import { buildOrderPlan } from "./orderPlan.js";
 import { buildRebalancePlan, holdingValue, roundRatio } from "./rebalance.js";
+import { isAwaitingRebuy, rebuyItems } from "./rebuys.js";
 import { taxStatus } from "./tax.js";
 
 const STALE_PRICE_MS = 10 * 60 * 1000;
@@ -20,23 +21,28 @@ const RATIO_SCALE = 2;
 /**
  * @param {{accounts: object[], holdings: object[], investments: object[], classes: object[],
  *          history: [string, number, string, boolean][],
- *          cashFlows: [string, number, string, string, string, string][] | null}} rows
+ *          cashFlows: [string, number, string, string, string, string][] | null, rebuys: object[]}} rows
  *        DB 행. 숫자 컬럼은 십진 문자열이다. history 는 [날짜, 계좌 id, 평가액, 추정 여부] 이며 날짜순이다.
  *        cashFlows 는 [날짜, 계좌 id, 구분, 적요, 통화, 금액] 이고, 읽지 못했으면 null 이다.
  * @param {Map<string, import("./decimal.js").Dec>} rates 통화 1단위당 원화
  * @param {string} today 한국 날짜. 세금은 해마다 새로 계산한다.
+ * @param {string} usToday 미국 동부 날짜. 절세를 위해 판 종목을 다시 살 수 있는 날인지 가린다.
  */
-export function buildSnapshot(rows, rates, today = koreanDate(new Date())) {
+export function buildSnapshot(rows, rates, today = koreanDate(new Date()), usToday = newYorkDate(new Date())) {
   const holdings = rows.holdings.map((row) => toHolding(row, rates));
   const accounts = rows.accounts.map((row) => toAccount(row, holdings, rows));
-  const tax = taxStatus(accounts, today);
+  const status = taxStatus(accounts, today);
+  const rebuys = rebuyItems(rows.rebuys, accounts, { isClosed: status.overseas.isClosed, usToday });
+  // 팔고 다시 사는 동안의 손익은 아직 바뀌는 중이므로 새로 추천하지 않는다.
+  const overseas = rebuys.length > 0 ? { ...status.overseas, proposal: null } : status.overseas;
+  const tax = { ...status, overseas, rebuys };
   // 올해분이 마감된 뒤에 팔면 내년의 손익이 되므로 처음부터 센다.
   const overseasGain = tax.overseas.isClosed ? ZERO : tax.overseas.gain;
 
   return {
     accounts,
     investments: rows.investments.map((investment) =>
-      toInvestment(investment, rows.classes, accounts, overseasGain),
+      toInvestment(investment, rows.classes, accounts, tax.rebuys, overseasGain),
     ),
     tax,
     total: totalOf(holdings),
@@ -129,8 +135,9 @@ function totalOf(holdings) {
  * - "rate": 환율을 몰라 평가액을 모르는 자산이 있다
  * - "targets": 목표 비중의 합이 100% 가 아니다 (현금을 자산군으로 두던 투자를 옮긴 직후)
  * - "undecided": 자산군을 정하지 않은 종목이 있다
+ * - "rebuy": 절세를 위해 팔고 아직 다시 사지 않은 종목이 있다. 그 돈으로 다른 종목을 사라고 하면 안 된다
  */
-function toInvestment(row, classRows, accounts, overseasGain) {
+function toInvestment(row, classRows, accounts, rebuys, overseasGain) {
   const registered = accounts.filter((account) => account.investmentId === row.id);
   const base = {
     id: row.id,
@@ -179,6 +186,7 @@ function toInvestment(row, classRows, accounts, overseasGain) {
     (registered.some((account) => account.total === null && account.holdings.length === 0) && "account") ||
     (compare(sum(own.map((assetClass) => assetClass.targetRatio)), HUNDRED) !== 0 && "targets") ||
     (undecided.length > 0 && "undecided") ||
+    (rebuys.some((item) => item.investmentId === row.id && isAwaitingRebuy(item)) && "rebuy") ||
     null;
   if (unknownReason) return { ...passive, classes, level: "unknown", unknownReason };
 

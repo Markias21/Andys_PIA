@@ -239,7 +239,7 @@ function describe(payload, status) {
     return "이 계좌에 같은 종목이나 같은 통화의 현금이 이미 있습니다. 기존 항목을 수정해 주세요.";
   }
   if (OUTDATED_SCHEMA.has(payload?.code)) {
-    return "데이터베이스가 예전 버전입니다. Supabase 의 SQL Editor 에서 supabase/schema.sql 을 다시 실행해 주세요.";
+    return "앱과 데이터베이스의 버전이 다릅니다. 앱을 완전히 닫았다가 다시 열어 주세요. 계속되면 supabase/schema.sql 을 실행해야 합니다.";
   }
   const raw =
     payload?.error_description ?? payload?.msg ?? payload?.message ?? payload?.error ?? null;
