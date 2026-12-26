@@ -8,7 +8,7 @@
  */
 
 import { addDays } from "../../public/core/dates.js";
-import { ZERO, abs, dec, isZero } from "../../public/core/decimal.js";
+import { ZERO, abs, dec, isZero, sum } from "../../public/core/decimal.js";
 
 const HOST = "https://api.kiwoom.com";
 const TIMEOUT_MS = 10_000;
@@ -19,7 +19,7 @@ const DOMESTIC = "/api/dostk/acnt";
 const US = "/api/us/acnt";
 const READS = {
   accountNumber: { path: DOMESTIC, id: "ka00001", body: {} },
-  deposit: { path: DOMESTIC, id: "kt00001", body: { qry_tp: "2" } },
+  deposit: { path: DOMESTIC, id: "kt00001", body: { qry_tp: "3" } }, // 3: 추정조회. 결제 후 예수금이 추정값이다
   stocks: { path: DOMESTIC, id: "kt00018", body: { qry_tp: "1", dmst_stex_tp: "KRX" } },
   gold: { path: DOMESTIC, id: "kt50020", body: {} },
   usStocks: { path: US, id: "ust21070", body: { stex_tp: "", stk_cd: "" } },
@@ -46,7 +46,7 @@ const GOLD_LEDGER = {
   fields: { date: "deal_dt", number: "deal_no", quantity: "deal_qty", amount: "deal_amt" },
 };
 const ALL_FLOWS = "0";
-const NO_DATA = /자료가\s*없습니다/; // 거래가 없는 기간을 물으면 오류(501724)로 답한다
+const NO_DATA = /(자료가|내역이)\s*없습니다/; // 거래가 없는 기간을 물으면 오류(501724, 571758)로 답한다
 const FLOWS = { buy: "4", sell: "5", in: "6", out: "7" }; // 조회 구분(tp)
 
 /**
@@ -114,7 +114,14 @@ export async function connect(keys, { request = fetch, wait = sleep } = {}) {
     /** 원화 예수금. settled 는 이미 체결된 매매의 결제(D+2)까지 반영한 금액이다. */
     async getDeposit() {
       const [page] = await read(READS.deposit);
-      return { today: numberOf(page.entr), settled: numberOf(page.d2_entra) };
+      const deposit = { today: numberOf(page.entr), settled: numberOf(page.d2_entra) };
+      // 결제할 매매로 설명되지 않는 0 은 돈이 없는 것이 아니라 값을 받지 못한 것이다.
+      const settling = [page.d1_slby_exct_amt, page.d2_slby_exct_amt].map((text) => optionalNumber(text) ?? ZERO);
+      const expected = sum([deposit.today, ...settling]);
+      if (isZero(deposit.settled) && !isZero(expected)) {
+        throw new Error("키움이 준 원화 예수금이 서로 맞지 않아 잔고를 반영하지 않았습니다.");
+      }
+      return deposit;
     },
 
     /** 미국 주식. 수량은 아직 결제되지 않은 매매까지 반영한 보유 수량이다. */

@@ -75,6 +75,25 @@ test("목록이나 숫자가 빠진 응답을 0 으로 여기지 않는다", asy
   await assert.rejects(account.getDeposit(), /숫자가 아닌/);
 });
 
+test("원화 예수금은 추정조회로 묻고, 결제할 매매로 설명되지 않는 0 은 믿지 않는다", async () => {
+  const deposit = (entr, d2, d1Trade = "", d2Trade = "") => ({
+    ...OK, entr, d2_entra: d2, d1_slby_exct_amt: d1Trade, d2_slby_exct_amt: d2Trade,
+  });
+  const { calls, options } = fakeKiwoom({
+    kt00001: [
+      deposit("000000000017534", "000000000012550", "-00000000000084", "-00000000004900"), // 명세의 예시
+      deposit("000000000000500", "000000000000000", "-00000000000500"),
+      deposit("000000000000500", "000000000000000"),
+    ],
+  });
+  const account = await connect(KEYS, options);
+
+  assert.equal((await account.getDeposit()).settled.toString(), "12550");
+  assert.deepEqual(calls.at(-1).body, { qry_tp: "3" });
+  assert.equal((await account.getDeposit()).settled.toString(), "0"); // 가진 돈을 모두 매수에 썼다
+  await assert.rejects(account.getDeposit(), /서로 맞지 않아/);
+});
+
 test("오류 문구에 키와 토큰이 드러나지 않는다", async () => {
   const { options } = fakeKiwoom({ kt00018: [{ status: 500, return_code: 1, return_msg: "점검 중" }] });
   const account = await connect(KEYS, options);
@@ -169,11 +188,12 @@ test("거래가 없는 기간이라는 오류는 빈 목록으로 보고, 다른
   const empty = { return_code: 20, return_msg: "[2000](501724:관련자료가없습니다)" };
   const { options } = fakeKiwoom({
     kt50032: [empty, { return_code: 3, return_msg: "조회 제한" }],
-    ust21530: [empty],
+    ust21530: [empty, { return_code: 20, return_msg: "[2000](571758:조회내역이 없습니다.)" }],
     kt00018: [empty],
   });
   const account = await connect(KEYS, options);
   assert.deepEqual(await account.getTransactions("gold", "2026-12-01", "2026-12-26"), []);
+  assert.deepEqual(await account.getOverseasGains("2026-12-01", "2026-12-26"), []);
   assert.deepEqual(await account.getOverseasGains("2026-12-01", "2026-12-26"), []);
   await assert.rejects(account.getTransactions("gold", "2026-12-01", "2026-12-26"), /조회 제한/);
   await assert.rejects(account.getStocks(), /관련자료/);
