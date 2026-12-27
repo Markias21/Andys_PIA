@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULT_COMBO, comboName, exposureName, findMixes, isSameCombo, parseCombo, rulesToCompare } from "../public/core/tactics.js";
+import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, isSameCombo, parseCombo, rulesToCompare } from "../public/core/tactics.js";
 import { logTicks, niceTicks } from "../public/plots.js";
 
 const withChanges = (changes) => parseCombo({ ...DEFAULT_COMBO, ...changes });
@@ -21,27 +21,38 @@ test("잘못된 조합은 이유를 알려준다", () => {
   assert.match(withChanges({ stock: "dow" }).problem, /지수/);
   assert.match(withChanges({ exposure: { ...DEFAULT_COMBO.exposure, stock: { usd: "50", hedged: "40" } } }).problem, /미국 주식/);
   assert.match(withChanges({ exposure: { ...DEFAULT_COMBO.exposure, gold: { krw: 100 } } }).problem, /금/); // 고를 수 없는 방식
-  assert.match(withChanges({ rule: { ...DEFAULT_COMBO.rule, band: "0" } }).problem, /범위/);
+  assert.match(withChanges({ rule: { ...DEFAULT_COMBO.rule, below: "0" } }).problem, /아래로/);
+  assert.match(withChanges({ rule: { ...DEFAULT_COMBO.rule, below: "101" } }).problem, /아래로/);
+  assert.match(withChanges({ rule: { ...DEFAULT_COMBO.rule, above: "" } }).problem, /위로/);
   assert.match(withChanges({ cost: "x" }).problem, /비용/);
   for (const broken of [null, {}, { weights: "60" }, 3]) assert.ok(parseCombo(broken).problem);
 });
 
 test("조합의 이름에는 기본값과 다른 설정만 붙는다", () => {
   assert.equal(comboName(DEFAULT_COMBO), "60/10/20/10/0");
-  const changed = { ...DEFAULT_COMBO, stock: "ndx", rule: { kind: "band", band: 15, check: "december" }, cost: 0.1 };
+  const changed = { ...DEFAULT_COMBO, stock: "ndx", rule: { kind: "band", below: 15, above: 15, check: "december" }, cost: 0.1 };
   assert.equal(comboName(changed), "60/10/20/10/0 · 나스닥100 · ±15% 12월 확인 · 비용 0.1%");
+  assert.equal(comboName({ ...DEFAULT_COMBO, rule: { ...DEFAULT_COMBO.rule, below: 10, above: 30 } }), "60/10/20/10/0 · -10%/+30% 매월 확인");
   assert.equal(exposureName({ hedged: 50, usd: 50 }), "환노출 50% + 환헤지 50%");
 });
 
 test("쓰이지 않는 범위가 달라도 같은 규칙이면 같은 조합이다", () => {
-  const never = (band) => ({ ...DEFAULT_COMBO, rule: { kind: "none", band, check: "monthly" } });
+  const never = (below) => ({ ...DEFAULT_COMBO, rule: { kind: "none", below, above: 20, check: "monthly" } });
   assert.ok(isSameCombo(never(10), never(20)));
   assert.ok(!isSameCombo(never(10), DEFAULT_COMBO));
 });
 
 test("규칙 비교에는 직접 정한 범위도 순서에 맞게 들어간다", () => {
-  assert.equal(rulesToCompare({ band: 20 }).length, 12);
-  assert.deepEqual(rulesToCompare({ band: 12 }).slice(0, 3).map(({ band }) => band), [10, 12, 15]);
+  const ranges = (rule) => rulesToCompare(rule).slice(0, 3).map(({ below, above }) => [below, above]);
+  assert.equal(rulesToCompare({ below: 20, above: 20 }).length, 12);
+  assert.deepEqual(ranges({ below: 12, above: 12 }), [[10, 10], [12, 12], [15, 15]]);
+  assert.deepEqual(ranges({ below: 10, above: 30 }), [[10, 10], [10, 30], [15, 15]]);
+  assert.deepEqual(bandGrid({ below: 12, above: 30 }), { belows: [10, 12, 15, 20, 25, 30], aboves: [10, 15, 20, 25, 30] });
+});
+
+test("아래와 위를 나누기 전에 저장한 조합은 양쪽에 같은 범위를 쓴다", () => {
+  const { combo } = withChanges({ rule: { kind: "band", band: 15, check: "monthly" } });
+  assert.deepEqual(combo.rule, { kind: "band", below: 15, above: 15, check: "monthly" });
 });
 
 test("조건에 맞는 조합을 좋은 순서로 찾고, 여러 기준을 모두 만족하는 것만 남길 수 있다", () => {

@@ -37,7 +37,7 @@ function investmentWith(holdings, { syncedAt = RECENT, rates = RATES } = {}) {
   });
   const rows = {
     accounts: [account(1, "종합", "general"), account(2, "금현물", "gold")],
-    investments: [{ id: 7, name: "장기", kind: "passive", warning_pct: "20", caution_pct: "10", cash_limit_pct: "5" }],
+    investments: [{ id: 7, name: "장기", kind: "passive", warning_pct: "20", warning_above_pct: "20", caution_pct: "10", caution_above_pct: "10", cash_limit_pct: "5" }],
     classes: [
       { id: 10, investment_id: 7, name: "주식", target_ratio: "60" },
       { id: 11, investment_id: 7, name: "금", target_ratio: "40" },

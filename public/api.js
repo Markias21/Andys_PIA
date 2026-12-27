@@ -32,7 +32,7 @@ export const api = {
         order: "kind.desc,id",
       }),
       select("pia_investments", {
-        select: "id,name,kind,warning_pct::text,caution_pct::text,cash_limit_pct::text",
+        select: "id,name,kind,warning_pct::text,warning_above_pct::text,caution_pct::text,caution_above_pct::text,cash_limit_pct::text",
         order: "id",
       }),
       select("pia_asset_classes", {
@@ -128,8 +128,10 @@ export const api = {
       p_name: name,
       p_kind: kind,
       p_account_ids: accountIds,
-      p_warning_pct: warningPct,
-      p_caution_pct: cautionPct,
+      p_warning_pct: warningPct.below,
+      p_warning_above_pct: warningPct.above,
+      p_caution_pct: cautionPct.below,
+      p_caution_above_pct: cautionPct.above,
       p_cash_limit_pct: cashLimitPct,
       p_classes: classes.map((row) => ({
         id: row.id,

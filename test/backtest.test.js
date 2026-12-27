@@ -10,7 +10,7 @@ import { DEFAULT_COMBO, PRESETS, SCENARIOS, evaluate, weightsText } from "../pub
 const DATA = JSON.parse(readFileSync(new URL("../public/data/tactics.json", import.meta.url), "utf8"));
 const RETURN_TOLERANCE = 0.0005; // 0.05%p
 const RATIO_TOLERANCE = 0.01;
-const BAND = { kind: "band", band: 0.2, check: "monthly" };
+const BAND = { kind: "band", below: 0.2, above: 0.2, check: "monthly" };
 
 function assertNear(actual, expected, tolerance, name) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: ${actual} 은 ${expected} 이어야 한다`);
@@ -57,7 +57,7 @@ test("원화 기준의 리밸런싱 횟수와 최악의 해가 검증한 값과 
   assert.equal(monthly.worstYear.year, "2022");
   assertNear(monthly.worstYear.value, -0.107, RETURN_TOLERANCE, "최악의 해");
 
-  const december = measured({ rule: { kind: "band", band: 20, check: "december" } }, "krw");
+  const december = measured({ rule: { kind: "band", below: 20, above: 20, check: "december" } }, "krw");
   assert.equal(december.rebalances, 10);
   assertNear(december.cagr, 0.0892, RETURN_TOLERANCE, "연수익률");
   assertNear(december.sharpe, 0.717, RATIO_TOLERANCE, "샤프지수");
@@ -100,11 +100,22 @@ test("범위를 정확히 벗어난 달에 되돌리고, 규칙에 따라 12월�
   const panel = tiny([[0.5, 0], [0, 0]], 11);
   const count = (rule) => simulate(panel, [0.5, 0.5], { rule, cost: 0 }).rebalances;
   assert.equal(count(BAND), 1);
-  assert.equal(count({ ...BAND, band: 0.21 }), 0);
+  assert.equal(count({ ...BAND, below: 0.21, above: 0.21 }), 0);
   assert.equal(count({ ...BAND, check: "december" }), 1);
   assert.equal(count({ kind: "december" }), 1);
   assert.equal(count({ kind: "none" }), 0);
   assert.equal(simulate(tiny([[0.5, 0]]), [1, 0], { rule: BAND, cost: 0 }).rebalances, 0); // 목표가 0 인 자산은 보지 않는다
+});
+
+test("아래로 벗어난 범위와 위로 벗어난 범위를 따로 본다", () => {
+  const count = (weights, first, rule) => simulate(tiny([[first, 0]]), weights, { rule: { ...BAND, ...rule }, cost: 0 }).rebalances;
+  // 20:80 에서 첫 자산이 50% 오르면 27.3:72.7 이 되어 위로 36.4%, 아래로 9.1% 벗어난다.
+  assert.equal(count([0.2, 0.8], 0.5, { below: 0.1, above: 0.4 }), 0);
+  assert.equal(count([0.2, 0.8], 0.5, { below: 0.1, above: 0.3 }), 1);
+  assert.equal(count([0.2, 0.8], 0.5, { below: 0.09, above: 0.4 }), 1);
+  // 첫 자산이 50% 내리면 11.1:88.9 가 되어 아래로 44.4%, 위로 11.1% 벗어난다.
+  assert.equal(count([0.2, 0.8], -0.5, { below: 0.45, above: 0.12 }), 0);
+  assert.equal(count([0.2, 0.8], -0.5, { below: 0.44, above: 0.12 }), 1);
 });
 
 test("매매 비용은 판 비중과 산 비중을 더해 곱한다", () => {

@@ -89,7 +89,7 @@ async function checkAll(signingKey: object) {
 
 async function checkUser(userId: string, accounts: Row[], devices: Row[], signingKey: object) {
   const investments = await select("pia_investments", {
-    select: "id,name,kind,warning_pct::text,caution_pct::text,cash_limit_pct::text,notified_reason",
+    select: "id,name,kind,warning_pct::text,warning_above_pct::text,caution_pct::text,caution_above_pct::text,cash_limit_pct::text,notified_reason",
     kind: "eq.passive",
     user_id: `eq.${userId}`,
   });

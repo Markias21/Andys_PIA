@@ -1093,6 +1093,9 @@ progress {
 .heat--negative {
   background: color-mix(in srgb, var(--series-8) var(--heat), var(--surface));
 }
+.heat--current {
+  outline: 2px solid var(--accent);
+}
 
 /* 그래프 */
 .plot {

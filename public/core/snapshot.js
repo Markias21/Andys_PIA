@@ -147,8 +147,8 @@ function toInvestment(row, classRows, accounts, rebuys, overseasGain) {
     name: row.name,
     kind: row.kind,
     accounts: registered,
-    warningPct: row.warning_pct,
-    cautionPct: row.caution_pct,
+    warningPct: { below: row.warning_pct, above: row.warning_above_pct },
+    cautionPct: { below: row.caution_pct, above: row.caution_above_pct },
     classes: [],
     undecided: [],
     unknownReason: null,
@@ -184,7 +184,7 @@ function toInvestment(row, classRows, accounts, rebuys, overseasGain) {
 
   const rebalance = buildRebalancePlan(
     own.map((assetClass) => ({ ...assetClass, currentValue: totalOf(assetClass.holdings) })),
-    { warningThresholdPct: row.warning_pct, cautionThresholdPct: row.caution_pct },
+    { warning: base.warningPct, caution: base.cautionPct },
     cash.value,
   );
   const classes = own.map((assetClass, index) => ({ ...assetClass, ...rebalance[index] }));

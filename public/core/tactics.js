@@ -2,6 +2,7 @@
 
 import { ASSETS, measure, returnPanel, simulate } from "./backtest.js";
 import { compare, isDecimal, sum } from "./decimal.js";
+import { MAX_ABOVE_PCT, MAX_BELOW_PCT } from "./rebalance.js";
 
 export const ASSET_LABELS = { stock: "미국 주식", gold: "금", bond10: "국채 10년", bond2: "단기채", cash: "현금" };
 
@@ -37,18 +38,19 @@ export const CHECKS = [
   { code: "monthly", label: "매월", name: "매월 확인" },
   { code: "december", label: "매년 12월에만", name: "12월 확인" },
 ];
+/** 범위로 고를 수 있는 값. 아래와 위에서 따로 고른다. */
 export const BANDS = [10, 15, 20, 25, 30];
 
 /**
  * @typedef {{weights: number[], stock: string, exposure: Record<string, Record<string, number>>,
- *            rule: {kind: string, band: number, check: string}, cost: number}} Combo
- *          모두 % 단위이고, weights 는 ASSETS 순서다. rule 의 band 와 check 는 kind 가 band 일 때만 쓴다.
+ *            rule: {kind: string, below: number, above: number, check: string}, cost: number}} Combo
+ *          모두 % 단위이고, weights 는 ASSETS 순서다. rule 의 below, above, check 는 kind 가 band 일 때만 쓴다.
  */
 
 const DEFAULTS = {
   stock: "sp",
   exposure: { stock: { usd: 50, hedged: 50 }, gold: { usd: 100 }, bond10: { krw: 100 }, bond2: { krw: 100 }, cash: { krw: 100 } },
-  rule: { kind: "band", band: 20, check: "monthly" },
+  rule: { kind: "band", below: 20, above: 20, check: "monthly" },
   cost: 0,
 };
 
@@ -77,10 +79,10 @@ export function comboName({ weights, stock, exposure, rule, cost }) {
 
 export const ruleName = (rule) => ruleParts(rule).join(" ");
 
-/** 규칙의 이름을 두 줄로 나눌 수 있게 돌려준다. 예: ["±20%", "매월 확인"] */
-export function ruleParts({ kind, band, check }) {
+/** 규칙의 이름을 두 줄로 나눌 수 있게 돌려준다. 예: ["±20%", "매월 확인"], ["-10%/+30%", "매월 확인"] */
+export function ruleParts({ kind, below, above, check }) {
   if (kind !== "band") return [RULE_KINDS.find(({ code }) => code === kind).name];
-  return [`±${band}%`, CHECKS.find(({ code }) => code === check).name];
+  return [below === above ? `±${below}%` : `-${below}%/+${above}%`, CHECKS.find(({ code }) => code === check).name];
 }
 
 /** 예: "환노출 50% + 환헤지 50%" */
@@ -99,7 +101,9 @@ export function comboKey({ weights, stock, exposure, rule, cost }) {
 /* ── 입력 검증 ──────────────────────────────────────────────── */
 
 const FULL = "100";
-const isPercent = (text) => isDecimal(text) && compare(text, "0") >= 0 && compare(text, FULL) <= 0;
+const isUpTo = (text, max) => isDecimal(text) && compare(text, "0") >= 0 && compare(text, max) <= 0;
+const isPercent = (text) => isUpTo(text, FULL);
+const isBand = (text, max) => isUpTo(text, max) && Number(text) > 0;
 const isFull = (texts) => compare(sum(texts), FULL) === 0;
 const isChoice = (items, code) => items.some((item) => item.code === code);
 
@@ -123,15 +127,23 @@ export function parseCombo(input) {
     exposure[asset] = Object.fromEntries(shares.map(([kind, share]) => [kind, Number(share)]).filter(([, share]) => share > 0));
   }
 
-  const { kind, band, check } = input.rule ?? {};
+  const { kind, check, band } = input.rule ?? {}; // band 는 아래와 위를 나누기 전에 저장한 조합에만 있다
   if (!isChoice(RULE_KINDS, kind) || !isChoice(CHECKS, check)) return fail("리밸런싱 규칙을 골라 주세요.");
-  const bandText = String(band ?? "").trim();
-  if (!isPercent(bandText) || Number(bandText) === 0) return fail("리밸런싱 범위는 0보다 크고 100 이하인 숫자로 넣어 주세요.");
+  const below = String(input.rule.below ?? band ?? "").trim();
+  const above = String(input.rule.above ?? band ?? "").trim();
+  if (!isBand(below, MAX_BELOW_PCT)) return fail(`아래로 벗어나는 범위는 0보다 크고 ${MAX_BELOW_PCT} 이하인 숫자로 넣어 주세요.`);
+  if (!isBand(above, MAX_ABOVE_PCT)) return fail(`위로 벗어나는 범위는 0보다 크고 ${MAX_ABOVE_PCT} 이하인 숫자로 넣어 주세요.`);
   const cost = String(input.cost ?? "").trim();
   if (!isPercent(cost)) return fail("매매 비용은 0에서 100 사이의 숫자로 넣어 주세요.");
 
   return {
-    combo: { weights: weights.map(Number), stock: input.stock, exposure, rule: { kind, band: Number(bandText), check }, cost: Number(cost) },
+    combo: {
+      weights: weights.map(Number),
+      stock: input.stock,
+      exposure,
+      rule: { kind, below: Number(below), above: Number(above), check },
+      cost: Number(cost),
+    },
     problem: null,
   };
 }
@@ -145,7 +157,7 @@ export function engineInput(data, { stock, exposure, rule, cost }, scenario) {
   const shares = (asset) => Object.fromEntries(Object.entries(exposure[asset]).map(([kind, share]) => [kind, share / PERCENT]));
   return {
     panel: returnPanel(data, { scenario, stock, exposure: Object.fromEntries(ASSETS.map((asset) => [asset, shares(asset)])) }),
-    options: { rule: { ...rule, band: rule.band / PERCENT }, cost: cost / PERCENT },
+    options: { rule: { ...rule, below: rule.below / PERCENT, above: rule.above / PERCENT }, cost: cost / PERCENT },
   };
 }
 
@@ -156,13 +168,21 @@ export function evaluate(data, combo, scenario, onMonth) {
   return { panel, values: run.values, metrics: measure(run, panel) };
 }
 
-/** 같은 비중에 적용해 볼 규칙. 지금 쓰는 범위가 목록에 없으면 넣는다. */
-export function rulesToCompare({ band }) {
-  const bands = [...new Set([...BANDS, band])].sort((a, b) => a - b);
+/** 같은 비중에 적용해 볼 규칙. 아래와 위가 같은 범위들이며, 지금 쓰는 범위가 목록에 없으면 넣는다. */
+export function rulesToCompare({ below, above }) {
+  const ranges = BANDS.map((band) => ({ below: band, above: band }));
+  if (below !== above || !BANDS.includes(below)) ranges.push({ below, above });
+  ranges.sort((a, b) => a.below - b.below || a.above - b.above);
   return [
-    ...CHECKS.flatMap(({ code }) => bands.map((item) => ({ kind: "band", band: item, check: code }))),
+    ...CHECKS.flatMap(({ code }) => ranges.map((range) => ({ kind: "band", ...range, check: code }))),
     ...RULE_KINDS.filter(({ code }) => code !== "band").map(({ code }) => ({ ...DEFAULTS.rule, kind: code })),
   ];
+}
+
+/** 아래와 위의 범위를 따로 바꾼 표의 줄(아래)과 칸(위). 지금 쓰는 범위가 목록에 없으면 넣는다. */
+export function bandGrid({ below, above }) {
+  const withCurrent = (current) => [...new Set([...BANDS, current])].sort((a, b) => a - b);
+  return { belows: withCurrent(below), aboves: withCurrent(above) };
 }
 
 /* ── 조합 탐색 ──────────────────────────────────────────────── */

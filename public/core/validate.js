@@ -7,18 +7,18 @@ import { ZERO, compare, dec, isDecimal, sum } from "./decimal.js";
 import { ValidationError } from "./errors.js";
 import { isInvestmentKind } from "./investments.js";
 import { isExpectedReturn } from "./placement.js";
-import { roundRatio } from "./rebalance.js";
+import { MAX_ABOVE_PCT, MAX_BELOW_PCT, roundRatio } from "./rebalance.js";
 
 export const MAX_ASSET_CLASSES = 10;
-export const DEFAULT_WARNING_PCT = "20";
-export const DEFAULT_CAUTION_PCT = "10";
+/** 이탈 기준. 목표보다 아래로 벗어날 때와 위로 벗어날 때를 따로 정한다. */
+export const DEFAULT_WARNING_PCT = { below: "20", above: "20" };
+export const DEFAULT_CAUTION_PCT = { below: "10", above: "10" };
 export const DEFAULT_CASH_LIMIT_PCT = "5";
 
 const DEFAULT_ISA_TYPE = "general";
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const HUNDRED = dec("100");
 const ONE = dec("1");
-const MAX_THRESHOLD_PCT = dec("1000");
 
 const CASH_NAME = "현금"; // 자동으로 분류되므로 자산군 이름으로 쓰지 않는다
 const NAME_LENGTH = 40;
@@ -75,7 +75,7 @@ export function normalizeHolding(input) {
 
 /**
  * 액티브 투자는 이름과 계좌만 쓰므로 자산군은 비우고 이탈 기준은 기본값으로 둔다.
- * @param {{name, kind, accountIds: number[], warningPct, cautionPct, cashLimitPct,
+ * @param {{name, kind, accountIds: number[], warningPct: {below, above}, cautionPct: {below, above}, cashLimitPct,
  *          classes: {id?: number, name, targetRatio}[]}} input
  */
 export function normalizeInvestment(input) {
@@ -86,8 +86,8 @@ export function normalizeInvestment(input) {
     return {
       ...base,
       classes: [],
-      warningPct: dec(DEFAULT_WARNING_PCT),
-      cautionPct: dec(DEFAULT_CAUTION_PCT),
+      warningPct: thresholdRange(DEFAULT_WARNING_PCT, "경고 기준"),
+      cautionPct: thresholdRange(DEFAULT_CAUTION_PCT, "주의 기준"),
       cashLimitPct: dec(DEFAULT_CASH_LIMIT_PCT),
     };
   }
@@ -115,9 +115,9 @@ export function normalizeInvestment(input) {
     throw new ValidationError(`목표 비중의 합은 100%여야 합니다. (현재 ${total}%)`);
   }
 
-  const warningPct = threshold(input?.warningPct, "경고 기준");
-  const cautionPct = threshold(input?.cautionPct, "주의 기준");
-  if (compare(cautionPct, warningPct) > 0) {
+  const warningPct = thresholdRange(input?.warningPct, "경고 기준");
+  const cautionPct = thresholdRange(input?.cautionPct, "주의 기준");
+  if (compare(cautionPct.below, warningPct.below) > 0 || compare(cautionPct.above, warningPct.above) > 0) {
     throw new ValidationError("주의 기준은 경고 기준보다 클 수 없습니다.");
   }
   const cashLimitPct = threshold(input?.cashLimitPct, "현금 알림 기준", HUNDRED);
@@ -165,7 +165,14 @@ function ratio(value) {
   return parsed;
 }
 
-function threshold(value, label, max = MAX_THRESHOLD_PCT) {
+function thresholdRange(range, label) {
+  return {
+    below: threshold(range?.below, `${label}(아래로)`, MAX_BELOW_PCT),
+    above: threshold(range?.above, `${label}(위로)`, MAX_ABOVE_PCT),
+  };
+}
+
+function threshold(value, label, max) {
   const parsed = roundRatio(number(value, label));
   if (compare(parsed, ZERO) <= 0 || compare(parsed, max) > 0) {
     throw new ValidationError(`${label}은(는) 0보다 크고 ${max}% 이하여야 합니다.`);

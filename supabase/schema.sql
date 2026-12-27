@@ -55,6 +55,18 @@ alter table public.pia_investments
     add column if not exists cash_limit_pct numeric not null default 5
         check (cash_limit_pct > 0 and cash_limit_pct <= 100);
 
+-- 이탈 기준은 목표보다 아래로 벗어날 때와 위로 벗어날 때를 따로 정한다.
+-- warning_pct 와 caution_pct 가 아래쪽이고, 이 두 컬럼이 위쪽이다. 나누기 전에 만든 투자는 위쪽도 같은 값으로 채운다.
+alter table public.pia_investments
+    add column if not exists warning_above_pct numeric check (warning_above_pct > 0 and warning_above_pct <= 1000),
+    add column if not exists caution_above_pct numeric check (caution_above_pct > 0 and caution_above_pct <= warning_above_pct);
+update public.pia_investments
+set warning_above_pct = warning_pct, caution_above_pct = caution_pct
+where warning_above_pct is null;
+alter table public.pia_investments
+    alter column warning_above_pct set not null,
+    alter column caution_above_pct set not null;
+
 -- 계좌는 한 투자에만 등록한다. 같은 돈이 두 투자에서 계산되지 않게 하기 위해서다.
 alter table public.pia_accounts
     add column if not exists investment_id bigint references public.pia_investments (id) on delete set null;
@@ -343,8 +355,10 @@ $$;
 -- p_account_ids 는 [1, 2] 처럼 등록할 계좌 전부다. 빠진 계좌는 투자에서 빠지고 그 자산의 분류도 비운다.
 drop function if exists public.pia_save_investment(bigint, text, numeric, numeric, jsonb);
 drop function if exists public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb);
+drop function if exists public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, jsonb, jsonb);
 create or replace function public.pia_save_investment(
-    p_id bigint, p_name text, p_kind text, p_warning_pct numeric, p_caution_pct numeric,
+    p_id bigint, p_name text, p_kind text,
+    p_warning_pct numeric, p_warning_above_pct numeric, p_caution_pct numeric, p_caution_above_pct numeric,
     p_cash_limit_pct numeric, p_classes jsonb, p_account_ids jsonb
 )
 returns bigint
@@ -358,12 +372,15 @@ declare
     v_accounts bigint[] := array(select jsonb_array_elements_text(p_account_ids)::bigint);
 begin
     if v_id is null then
-        insert into public.pia_investments (name, kind, warning_pct, caution_pct, cash_limit_pct)
-        values (p_name, p_kind, p_warning_pct, p_caution_pct, p_cash_limit_pct)
+        insert into public.pia_investments
+            (name, kind, warning_pct, warning_above_pct, caution_pct, caution_above_pct, cash_limit_pct)
+        values
+            (p_name, p_kind, p_warning_pct, p_warning_above_pct, p_caution_pct, p_caution_above_pct, p_cash_limit_pct)
         returning id into v_id;
     else
         update public.pia_investments
-        set name = p_name, warning_pct = p_warning_pct, caution_pct = p_caution_pct,
+        set name = p_name, warning_pct = p_warning_pct, warning_above_pct = p_warning_above_pct,
+            caution_pct = p_caution_pct, caution_above_pct = p_caution_above_pct,
             cash_limit_pct = p_cash_limit_pct
         where id = v_id
         returning kind into v_kind;
@@ -547,7 +564,8 @@ revoke execute on function public.pia_daily_history() from public, anon;
 revoke execute on function public.pia_apply_transactions(bigint, date, date, jsonb) from public, anon;
 revoke execute on function public.pia_cash_flows() from public, anon;
 revoke execute on function public.pia_inherit_classes(bigint) from public, anon;
-revoke execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, jsonb, jsonb)
+revoke execute on function
+    public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, numeric, numeric, jsonb, jsonb)
     from public, anon;
 
 grant usage on schema public to authenticated;
@@ -561,7 +579,8 @@ grant execute on function public.pia_daily_history() to authenticated;
 grant execute on function public.pia_apply_transactions(bigint, date, date, jsonb) to authenticated;
 grant execute on function public.pia_cash_flows() to authenticated;
 grant execute on function public.pia_inherit_classes(bigint) to authenticated;
-grant execute on function public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, jsonb, jsonb)
+grant execute on function
+    public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, numeric, numeric, jsonb, jsonb)
     to authenticated;
 
 -- 알림 함수(pia-notify)가 쓰는 서버 전용 역할. 모든 사용자의 투자를 확인해야 하므로 RLS 를 거치지 않는다.

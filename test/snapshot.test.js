@@ -33,7 +33,7 @@ function rows(holdings) {
       { id: 1, name: "종합", broker: "kiwoom", kind: "general", investment_id: 1 },
       { id: 2, name: "ISA", broker: "kiwoom", kind: "isa", investment_id: 1 },
     ],
-    investments: [{ id: 1, name: "장기", kind: "passive", warning_pct: "20", caution_pct: "10", cash_limit_pct: "5" }],
+    investments: [{ id: 1, name: "장기", kind: "passive", warning_pct: "20", warning_above_pct: "20", caution_pct: "10", caution_above_pct: "10", cash_limit_pct: "5" }],
     classes: [
       { id: 10, investment_id: 1, name: "주식", target_ratio: "50" },
       { id: 11, investment_id: 1, name: "채권", target_ratio: "50" },
@@ -128,8 +128,8 @@ test("목표 비중의 합이 100%가 아니면 저장하지 않는다", () => {
     name: "장기",
     kind: "passive",
     accountIds: [1],
-    warningPct: "20",
-    cautionPct: "10",
+    warningPct: { below: "20", above: "30" },
+    cautionPct: { below: "10", above: "15" },
     cashLimitPct: "5",
     classes: ratios.map((targetRatio, index) => ({ name: `자산 ${index}`, targetRatio })),
   });
@@ -139,7 +139,13 @@ test("목표 비중의 합이 100%가 아니면 저장하지 않는다", () => {
     normalizeInvestment({ ...input("100"), classes: [{ name: "주식", targetRatio: "100", expectedReturn }] }).classes[0].expectedReturn;
   assert.deepEqual([returnOf("low"), returnOf(null), returnOf("x")], ["low", null, null]);
   assert.throws(() => normalizeInvestment(input("60", "30")), /100%/);
-  assert.throws(() => normalizeInvestment({ ...input("100"), cautionPct: "30" }), /주의 기준/);
+  const { warningPct, cautionPct } = normalizeInvestment(input("100"));
+  assert.deepEqual([warningPct.below, warningPct.above, cautionPct.below, cautionPct.above].map(String), ["20.00", "30.00", "10.00", "15.00"]);
+  const withRange = (changes) => () => normalizeInvestment({ ...input("100"), ...changes });
+  assert.throws(withRange({ cautionPct: { below: "25", above: "15" } }), /주의 기준은 경고 기준/); // 위쪽 경고보다 작아도 아래쪽끼리 비교한다
+  assert.throws(withRange({ cautionPct: { below: "10", above: "31" } }), /주의 기준은 경고 기준/);
+  assert.throws(withRange({ warningPct: { below: "101", above: "30" } }), /경고 기준\(아래로\)/);
+  assert.throws(withRange({ warningPct: { below: "20", above: "" } }), /경고 기준\(위로\)/);
   assert.throws(() => normalizeInvestment({ ...input("100"), accountIds: [] }), /계좌를 하나 이상/);
   assert.throws(() => normalizeInvestment({ ...input("100"), cashLimitPct: "0" }), /현금 알림 기준/);
   assert.throws(() => normalizeInvestment({ ...input("100"), classes: [{ name: "현금", targetRatio: "100" }] }), /자동으로/);
@@ -231,7 +237,7 @@ test("등록하지 않은 계좌의 자산은 투자에 들어가지 않는다",
 
 test("액티브 투자는 등록한 계좌의 합계만 보고 비중을 판정하지 않는다", () => {
   const input = rows([holding(1, 1, null, "3", "100"), holding(2, 2, null, "1", "100")]);
-  input.investments = [{ id: 1, name: "단타", kind: "active", warning_pct: "20", caution_pct: "10", cash_limit_pct: "5" }];
+  input.investments = [{ id: 1, name: "단타", kind: "active", warning_pct: "20", warning_above_pct: "20", caution_pct: "10", caution_above_pct: "10", cash_limit_pct: "5" }];
   input.classes = [];
   const [investment] = buildSnapshot(input, RATES).investments;
   assert.equal(investment.total.toString(), "400");
@@ -353,4 +359,16 @@ test("연동하고 한 번도 읽지 못한 계좌는 0원이 아니라 모르�
   const [first, second] = buildSnapshot(input, RATES).accounts;
   assert.equal(first.total, null);
   assert.equal(second.total.toString(), "0");
+});
+
+test("투자의 이탈 기준은 아래쪽과 위쪽을 따로 읽어 판정한다", () => {
+  // 목표는 50:50 이고 58:42 이므로 주식은 위로 16%, 채권은 아래로 16% 벗어났다.
+  const input = rows([holding(1, 1, 10, "58", "1"), holding(2, 1, 11, "42", "1")]);
+  const levels = (thresholds) => {
+    Object.assign(input.investments[0], thresholds);
+    return buildSnapshot(input, RATES).investments[0].classes.map(({ alertLevel }) => alertLevel);
+  };
+  assert.deepEqual(levels({}), ["caution", "caution"]);
+  assert.deepEqual(levels({ warning_pct: "15", warning_above_pct: "30", caution_above_pct: "20" }), ["ok", "warning"]);
+  assert.deepEqual(levels({ warning_pct: "30", caution_pct: "20", warning_above_pct: "15", caution_above_pct: "10" }), ["warning", "ok"]);
 });

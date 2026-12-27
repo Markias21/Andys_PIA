@@ -61,8 +61,8 @@ export function returnPanel(data, { scenario, stock, exposure }) {
 /* ── 리밸런싱 ───────────────────────────────────────────────── */
 
 /**
- * @typedef {{kind: "band", band: number, check: "monthly" | "december"} | {kind: "december"} | {kind: "none"}} Rule
- *          band 는 목표에 대한 상대 범위다. 0.2 이고 목표가 60% 면 48~72% 를 벗어날 때 되돌린다.
+ * @typedef {{kind: "band", below: number, above: number, check: "monthly" | "december"} | {kind: "december"} | {kind: "none"}} Rule
+ *          below 와 above 는 목표에 대한 상대 범위다. 0.1 과 0.3 이고 목표가 60% 면 54% 이하이거나 78% 이상일 때 되돌린다.
  */
 
 /**
@@ -107,7 +107,9 @@ function needsRebalance(current, weights, rule, month) {
   if (rule.kind === "december") return isDecember;
   if (rule.check === "december" && !isDecember) return false;
   for (let j = 0; j < weights.length; j++) {
-    if (weights[j] > 0 && Math.abs(current[j] / weights[j] - 1) >= rule.band - BAND_TOLERANCE) return true;
+    if (weights[j] === 0) continue;
+    const drift = current[j] / weights[j] - 1;
+    if (drift <= BAND_TOLERANCE - rule.below || drift >= rule.above - BAND_TOLERANCE) return true;
   }
   return false;
 }

@@ -72,19 +72,29 @@ test("비중 계산이 부동소수점 오차를 타지 않는다", () => {
   assert.equal(plan[1].currentRatio.toString(), "66.67");
 });
 
+const THRESHOLDS = { warning: { below: "20", above: "20" }, caution: { below: "10", above: "10" } };
+
 test("경고·주의 임계치는 목표 비중에 대한 상대 비율이다", () => {
   // 목표 50%, 경고 20%(=10%p), 주의 10%(=5%p): 실제 55%는 주의, 60%는 경고.
-  assert.equal(alertLevelFor("50", "50", "20", "10"), "ok");
-  assert.equal(alertLevelFor("54", "50", "20", "10"), "ok");
-  assert.equal(alertLevelFor("55", "50", "20", "10"), "caution");
-  assert.equal(alertLevelFor("45", "50", "20", "10"), "caution");
-  assert.equal(alertLevelFor("60", "50", "20", "10"), "warning");
-  assert.equal(alertLevelFor("40", "50", "20", "10"), "warning");
+  assert.equal(alertLevelFor("50", "50", THRESHOLDS), "ok");
+  assert.equal(alertLevelFor("54", "50", THRESHOLDS), "ok");
+  assert.equal(alertLevelFor("55", "50", THRESHOLDS), "caution");
+  assert.equal(alertLevelFor("45", "50", THRESHOLDS), "caution");
+  assert.equal(alertLevelFor("60", "50", THRESHOLDS), "warning");
+  assert.equal(alertLevelFor("40", "50", THRESHOLDS), "warning");
+});
+
+test("아래로 벗어날 때와 위로 벗어날 때의 임계치를 따로 적용한다", () => {
+  // 목표 50%: 경고는 45% 이하와 65% 이상, 주의는 47.5% 이하와 60% 이상.
+  const thresholds = { warning: { below: "10", above: "30" }, caution: { below: "5", above: "20" } };
+  const levels = (ratios) => ratios.map((ratio) => alertLevelFor(ratio, "50", thresholds));
+  assert.deepEqual(levels(["45", "45.01", "47.5", "47.51"]), ["warning", "caution", "caution", "ok"]);
+  assert.deepEqual(levels(["59.99", "60", "64.99", "65"]), ["ok", "caution", "caution", "warning"]);
 });
 
 test("목표 비중이 0%면 조금이라도 들고 있는 순간 경고다", () => {
-  assert.equal(alertLevelFor("0", "0", "20", "10"), "ok");
-  assert.equal(alertLevelFor("1", "0", "20", "10"), "warning");
+  assert.equal(alertLevelFor("0", "0", THRESHOLDS), "ok");
+  assert.equal(alertLevelFor("1", "0", THRESHOLDS), "warning");
 });
 
 test("buildRebalancePlan 은 임계치를 주지 않으면 항상 ok 다", () => {
@@ -93,10 +103,9 @@ test("buildRebalancePlan 은 임계치를 주지 않으면 항상 ok 다", () =>
 });
 
 test("buildRebalancePlan 은 임계치를 주면 자산군별로 경고 단계를 매긴다", () => {
-  const thresholds = { warningThresholdPct: "20", cautionThresholdPct: "10" };
   const [stocks, bonds] = buildRebalancePlan(
     [position("주식", "50", "600000"), position("채권", "50", "400000")],
-    thresholds,
+    THRESHOLDS,
   );
 
   assert.equal(stocks.currentRatio.toString(), "60.00");
@@ -106,10 +115,9 @@ test("buildRebalancePlan 은 임계치를 주면 자산군별로 경고 단계�
 });
 
 test("자산이 없는 포트폴리오는 임계치를 줘도 경고하지 않는다", () => {
-  const thresholds = { warningThresholdPct: "20", cautionThresholdPct: "10" };
   for (const row of buildRebalancePlan(
     [position("주식", "70", "0"), position("채권", "30", "0")],
-    thresholds,
+    THRESHOLDS,
   )) {
     assert.equal(row.alertLevel, "ok");
   }

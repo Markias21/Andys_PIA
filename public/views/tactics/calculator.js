@@ -169,47 +169,26 @@ function presetOf({ weights }) {
   return index === -1 ? CUSTOM : String(index);
 }
 
+/** 목표보다 아래로 벗어날 때와 위로 벗어날 때의 범위를 따로 고른다. */
+const SIDES = [
+  { key: "below", label: "아래로 벗어난 범위", sign: "-" },
+  { key: "above", label: "위로 벗어난 범위", sign: "+" },
+];
+
 function ruleFields(draft, onChange) {
   const { rule } = draft;
   const bandBox = el("div", {});
-  let isCustomBand = !BANDS.includes(rule.band);
 
   function renderBand() {
-    if (rule.kind !== "band") return bandBox.replaceChildren();
     bandBox.replaceChildren(
-      el(
-        "div",
-        { class: "field-pair" },
-        field(
-          "범위",
-          selectInput([...BANDS.map((band) => ({ code: String(band), label: `상대 ±${band}%` })), { code: CUSTOM, label: "직접 입력" }], isCustomBand ? CUSTOM : String(rule.band), {
-            onchange: (event) => {
-              isCustomBand = event.target.value === CUSTOM;
-              if (!isCustomBand) rule.band = Number(event.target.value);
-              renderBand();
-              onChange();
-            },
-          }),
-          { term: "리밸런싱 범위" },
-        ),
-        field(
-          "확인 시점",
-          selectInput(CHECKS, rule.check, {
-            onchange: (event) => {
-              rule.check = event.target.value;
-              onChange();
-            },
-          }),
-        ),
-      ),
-      ...(isCustomBand
+      ...(rule.kind === "band"
         ? [
+            el("div", { class: "field-pair" }, SIDES.map((side) => bandField(rule, side, onChange))),
             field(
-              "직접 정한 범위 (%)",
-              numberInput({
-                value: String(rule.band),
-                oninput: (event) => {
-                  rule.band = event.target.value.trim();
+              "확인 시점",
+              selectInput(CHECKS, rule.check, {
+                onchange: (event) => {
+                  rule.check = event.target.value;
                   onChange();
                 },
               }),
@@ -246,6 +225,48 @@ function ruleFields(draft, onChange) {
       }),
       { hint: "리밸런싱할 때 판 금액과 산 금액에 각각 붙는 비용입니다. 넣지 않으려면 0으로 두세요." },
     ),
+  );
+}
+
+function bandField(rule, { key, label, sign }, onChange) {
+  const customBox = el("div", { class: "field" });
+  const renderCustom = (isCustom) =>
+    customBox.replaceChildren(
+      ...(isCustom
+        ? [
+            numberInput({
+              value: String(rule[key]),
+              "aria-label": `${label} 직접 입력 (%)`,
+              oninput: (event) => {
+                rule[key] = event.target.value.trim();
+                onChange();
+              },
+            }),
+          ]
+        : []),
+    );
+  const isListed = BANDS.includes(Number(rule[key]));
+  renderCustom(!isListed);
+  return el(
+    "div",
+    {},
+    field(
+      label,
+      selectInput(
+        [...BANDS.map((band) => ({ code: String(band), label: `${sign}${band}%` })), { code: CUSTOM, label: "직접 입력 (%)" }],
+        isListed ? String(rule[key]) : CUSTOM,
+        {
+          onchange: (event) => {
+            const isCustom = event.target.value === CUSTOM;
+            if (!isCustom) rule[key] = Number(event.target.value);
+            renderCustom(isCustom);
+            onChange();
+          },
+        },
+      ),
+      { term: "리밸런싱 범위" },
+    ),
+    customBox,
   );
 }
 

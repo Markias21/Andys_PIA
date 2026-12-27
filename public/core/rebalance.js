@@ -5,12 +5,16 @@
  * 모든 금액·비율은 Dec 로 다루어 부동소수점 오차를 피한다.
  */
 
-import { ZERO, abs, add, compare, dec, divide, multiply, quantize, subtract, sum } from "./decimal.js";
+import { ZERO, add, compare, dec, divide, multiply, quantize, subtract, sum } from "./decimal.js";
 
 const MONEY_SCALE = 0; // 금액은 원 단위로 반올림
 const RATIO_SCALE = 2; // 비율은 소수점 둘째 자리까지 (%)
 
 const HUNDRED = dec("100");
+
+/** 목표에서 벗어날 수 있는 최대 비율(%). 아래로는 비중이 0% 가 되는 100% 가 끝이다. */
+export const MAX_BELOW_PCT = "100";
+export const MAX_ABOVE_PCT = "1000";
 
 export function roundMoney(value) {
   return quantize(value, MONEY_SCALE);
@@ -37,7 +41,7 @@ export function totalValue(positions) {
  *
  * @param {{name: string, targetRatio: unknown, currentValue: unknown}[]} positions
  *        targetRatio 는 퍼센트 (40 이면 40%), currentValue 는 현재 평가액.
- * @param {{warningThresholdPct: unknown, cautionThresholdPct: unknown} | null} thresholds
+ * @param {{warning: Range, caution: Range} | null} thresholds
  *        생략하면(null) 경고/주의 판정을 하지 않고 전부 "ok" 로 둔다.
  * @param {unknown} cash 아직 투자하지 않은 현금. 비중에는 넣지 않고, 목표 금액에는 나누어 더한다.
  * @returns 자산군별 계산 결과. difference 가 양수면 매수, 음수면 매도.
@@ -66,12 +70,7 @@ export function buildRebalancePlan(positions, thresholds = null, cash = ZERO) {
       action: actionFor(difference),
       alertLevel:
         hasValue && thresholds
-          ? alertLevelFor(
-              currentRatio,
-              targetRatio,
-              thresholds.warningThresholdPct,
-              thresholds.cautionThresholdPct,
-            )
+          ? alertLevelFor(currentRatio, targetRatio, thresholds)
           : "ok",
     };
   });
@@ -84,17 +83,20 @@ function actionFor(difference) {
 
 /**
  * 목표 비중에서 얼마나 벗어났는지로 경고/주의 단계를 매긴다.
- * 임계치는 목표 비중에 대한 상대 비율(%)이다.
- * 예: 목표 50%, 주의 임계치 10% 면 실제 비중이 45%~55% 범위를 벗어날 때 주의,
- * 경고 임계치 20% 면 40%~60% 범위를 벗어날 때 경고다.
+ * 임계치는 목표 비중에 대한 상대 비율(%)이고, 아래로 벗어날 때와 위로 벗어날 때를 따로 정한다.
+ * 예: 목표 50%, 경고 임계치가 아래로 10%, 위로 30% 면 실제 비중이 45% 이하이거나 65% 이상일 때 경고다.
+ *
+ * @typedef {{below: unknown, above: unknown}} Range
+ * @param {{warning: Range, caution: Range}} thresholds
  */
-export function alertLevelFor(currentRatio, targetRatio, warningThresholdPct, cautionThresholdPct) {
-  const deviation = abs(subtract(currentRatio, targetRatio));
-  if (compare(deviation, ZERO) === 0) return "ok";
+export function alertLevelFor(currentRatio, targetRatio, { warning, caution }) {
+  const difference = subtract(currentRatio, targetRatio);
+  const direction = compare(difference, ZERO);
+  if (direction === 0) return "ok";
 
-  const warningLimit = divide(multiply(targetRatio, warningThresholdPct), HUNDRED, RATIO_SCALE);
-  const cautionLimit = divide(multiply(targetRatio, cautionThresholdPct), HUNDRED, RATIO_SCALE);
-  if (compare(deviation, warningLimit) >= 0) return "warning";
-  if (compare(deviation, cautionLimit) >= 0) return "caution";
-  return "ok";
+  const side = direction < 0 ? "below" : "above";
+  const deviation = direction < 0 ? subtract(ZERO, difference) : difference;
+  const isBeyond = (range) => compare(deviation, divide(multiply(targetRatio, range[side]), HUNDRED, RATIO_SCALE)) >= 0;
+  if (isBeyond(warning)) return "warning";
+  return isBeyond(caution) ? "caution" : "ok";
 }

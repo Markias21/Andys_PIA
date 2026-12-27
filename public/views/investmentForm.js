@@ -33,8 +33,8 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
     maxLength: 40,
     required: true,
   });
-  const caution = numberInput({ value: plainNumber(investment?.cautionPct ?? DEFAULT_CAUTION_PCT) });
-  const warning = numberInput({ value: plainNumber(investment?.warningPct ?? DEFAULT_WARNING_PCT) });
+  const caution = rangeInputs(investment?.cautionPct ?? DEFAULT_CAUTION_PCT);
+  const warning = rangeInputs(investment?.warningPct ?? DEFAULT_WARNING_PCT);
   const cashLimit = numberInput({ value: plainNumber(investment?.cash?.limitPct ?? DEFAULT_CASH_LIMIT_PCT) });
   const rowsBox = el("div", {});
   const returnsBox = el("div", {});
@@ -138,12 +138,8 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
       investment &&
         el("p", { class: "hint", text: "자산군을 지우면 거기 넣은 자산은 자산군을 다시 정해야 합니다." }),
     ),
-    el(
-      "div",
-      { class: "field-pair" },
-      field("주의 기준 (%)", caution, { term: "이탈 기준" }),
-      field("경고 기준 (%)", warning, { term: "이탈 기준" }),
-    ),
+    rangeFields("경고 기준", warning),
+    rangeFields("주의 기준", caution),
     field("현금 알림 기준 (%)", cashLimit, { term: "현금" }),
     el(
       "details",
@@ -221,8 +217,8 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
               kind,
               accountIds: [...accountIds],
               classes: rows,
-              cautionPct: caution.value.trim(),
-              warningPct: warning.value.trim(),
+              cautionPct: rangeValue(caution),
+              warningPct: rangeValue(warning),
               cashLimitPct: cashLimit.value.trim(),
             }),
         },
@@ -249,3 +245,20 @@ export function investmentFormView(investment, accounts, { onSubmit, onDelete })
       }),
   );
 }
+
+/* ── 이탈 기준. 목표보다 아래로 벗어날 때와 위로 벗어날 때를 따로 넣는다 ── */
+
+const rangeInputs = ({ below, above }) => ({
+  below: numberInput({ value: plainNumber(below) }),
+  above: numberInput({ value: plainNumber(above) }),
+});
+
+const rangeValue = ({ below, above }) => ({ below: below.value.trim(), above: above.value.trim() });
+
+const rangeFields = (label, { below, above }) =>
+  el(
+    "div",
+    { class: "field-pair" },
+    field(`${label}: 아래로 (%)`, below, { term: "이탈 기준" }),
+    field(`${label}: 위로 (%)`, above, { term: "이탈 기준" }),
+  );
