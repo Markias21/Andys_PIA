@@ -1,6 +1,21 @@
-/** 전술 › 규칙: 같은 비중에 여러 리밸런싱 규칙과 추세 전략을 적용한 결과. */
+/** 전술 › 규칙: 같은 비중에 여러 리밸런싱 규칙과 추세 전략을 적용한 결과. 최근 몇 년만 떼어 볼 수도 있다. */
 
-import { CHECKS, SORTS, bandGrid, comboName, evaluate, momentumName, momentumParts, momentumsToCompare, ruleName, ruleParts, rulesToCompare } from "../../core/tactics.js";
+import {
+  CHECKS,
+  PERIODS,
+  SORTS,
+  bandGrid,
+  comboName,
+  evaluateRecent,
+  isSameCombo,
+  methodsToCompare,
+  momentumName,
+  momentumParts,
+  momentumsToCompare,
+  ruleName,
+  ruleParts,
+  rulesToCompare,
+} from "../../core/tactics.js";
 import { card, el, help } from "../../ui.js";
 import { dataTable, rate, ratio, scenarioPicker, segmented, small } from "./shared.js";
 
@@ -22,31 +37,66 @@ function periodText(years) {
   return years < 1 ? `${(years * 12).toFixed(1)}개월` : `${years.toFixed(1)}년`;
 }
 
-/** 다른 화면에 다녀와도 고른 지표를 유지한다. */
+/** 다른 화면에 다녀와도 고른 지표와 기간을 유지한다. */
 let metric = SORTS[0].code;
+let period = PERIODS[0];
 
 export function rulesScreen(data, tools) {
   const combo = tools.currentCombo();
   const body = el("div", { class: "stack" });
-  const render = () => body.replaceChildren(gridCard(data, tools, combo), listCard(data, tools, combo), momentumCard(data, tools, combo));
+  const measure = (target) => evaluateRecent(data, target, tools.currentScenario(), period.years);
+  const render = () =>
+    body.replaceChildren(methodCard(measure, combo), gridCard(measure, combo), listCard(measure, combo), momentumCard(measure, combo));
   render();
   return [
     card(
       el("div", { class: "card__title" }, el("h2", { text: "비교할 조합" }), help("세 가지 기준")),
       el("p", { class: "tactics-mix", text: comboName(combo) }),
       scenarioPicker(tools, render),
+      segmented(PERIODS, period.code, "비교할 최근 기간", (code) => {
+        period = PERIODS.find((item) => item.code === code);
+        render();
+      }),
       el("p", { class: "hint" }, "비중과 지금 규칙은 ", el("a", { class: "text-link", href: "#/tactics/calc", text: "계산기" }), "에서 바꿉니다."),
     ),
     body,
   ];
 }
 
+/** 지금 비중을 여러 방법으로 굴린 결과와 널리 쓰이는 비중의 결과를 나란히 둔다. */
+function methodCard(measure, combo) {
+  const rows = methodsToCompare(combo).map((method) => ({ ...method, metrics: measure(method.combo) }));
+  return card(
+    el("div", { class: "card__title" }, el("h2", { text: "방법별 성과" }), help("방법별 성과")),
+    dataTable(
+      ["방법", "연수익률", "샤프지수", "MDD", "최악의 해", "자산", "한 해 거래"],
+      rows.map(({ name, combo: target, metrics }) => {
+        const isCurrent = isSameCombo(target, combo);
+        return {
+          isCurrent,
+          cells: [
+            [name, isCurrent && name !== "지금 조합" && small("지금 조합")],
+            rate(metrics.cagr),
+            ratio(metrics.sharpe),
+            rate(metrics.mdd, 1),
+            [rate(metrics.worstYear.value, 1), small(`${metrics.worstYear.year}년`)],
+            `${metrics.growth.toLocaleString("ko-KR", { maximumFractionDigits: metrics.growth < 10 ? 2 : 0 })}배`,
+            `${metrics.tradesPerYear.toFixed(1)}회`,
+          ],
+        };
+      }),
+      "방법별 성과",
+    ),
+    el("p", { class: "hint", text: `${rows[0].metrics.from}부터의 성과입니다. 짧은 기간은 그때의 시장에 크게 좌우되므로 전체 기간과 함께 보세요.` }),
+  );
+}
+
 /** 아래로 벗어난 범위를 줄에, 위로 벗어난 범위를 칸에 두고 한 지표를 비교한다. */
-function gridCard(data, tools, combo) {
+function gridCard(measure, combo) {
   const { below: currentBelow, above: currentAbove, check, kind } = combo.rule;
   const { belows, aboves } = bandGrid(combo.rule);
   const results = belows.map((below) =>
-    aboves.map((above) => evaluate(data, { ...combo, rule: { kind: "band", below, above, check } }, tools.currentScenario()).metrics),
+    aboves.map((above) => measure({ ...combo, rule: { kind: "band", below, above, check } })),
   );
   const isCurrent = (row, column) => kind === "band" && belows[row] === currentBelow && aboves[column] === currentAbove;
 
@@ -89,14 +139,14 @@ function gridCard(data, tools, combo) {
   );
 }
 
-function listCard(data, tools, combo) {
+function listCard(measure, combo) {
   const isFollowing = combo.momentum.kind !== "off";
   return card(
     el("div", { class: "card__title" }, el("h2", { text: "리밸런싱 규칙 비교" }), help("리밸런싱")),
     dataTable(
       ["규칙", ...RESULT_HEADS],
       rulesToCompare(combo.rule).map((rule) => {
-        const { metrics } = evaluate(data, { ...combo, rule }, tools.currentScenario());
+        const metrics = measure({ ...combo, rule });
         const [name, check] = ruleParts(rule);
         const isCurrent = ruleName(rule) === ruleName(combo.rule);
         return { isCurrent, cells: [[name, ...[check, isCurrent && "지금 규칙"].filter(Boolean).map(small)], ...resultCells(metrics)] };
@@ -109,13 +159,13 @@ function listCard(data, tools, combo) {
 }
 
 /** 추세 전략을 쓰지 않을 때와 나란히 두어 효과가 있는지 볼 수 있게 한다. */
-function momentumCard(data, tools, combo) {
+function momentumCard(measure, combo) {
   return card(
     el("div", { class: "card__title" }, el("h2", { text: "추세 전략 비교" }), help("추세 전략")),
     dataTable(
       ["전략", ...RESULT_HEADS],
       momentumsToCompare(combo.momentum).map((momentum) => {
-        const { metrics } = evaluate(data, { ...combo, momentum }, tools.currentScenario());
+        const metrics = measure({ ...combo, momentum });
         const isCurrent = momentumName(momentum) === momentumName(combo.momentum);
         return { isCurrent, cells: [[momentum.kind === "off" ? "쓰지 않음" : momentumParts(momentum)[0], isCurrent && small("지금 전략")], ...resultCells(metrics)] };
       }),

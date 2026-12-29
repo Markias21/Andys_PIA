@@ -1,6 +1,6 @@
 /** 전술 › 계산기의 추세 전략 입력칸. 쓰지 않을 때는 고르는 칸 하나만 보인다. */
 
-import { LOOKBACKS, MOMENTUM_BASES, MOMENTUM_CHECKS, MOMENTUM_KINDS, MOMENTUM_MOVES, MOMENTUM_SIGNALS } from "../../core/tactics.js";
+import { LOOKBACKS, MOMENTUM_BASES, MOMENTUM_CHECKS, MOMENTUM_KINDS, MOMENTUM_MOVES, MOMENTUM_SIGNALS, RANK_SIGNALS } from "../../core/tactics.js";
 import { el, field, numberInput, selectInput } from "../../ui.js";
 
 /** @param {{momentum: object}} draft 입력 중인 조합. 값을 바꾸면 여기에 바로 적는다. */
@@ -34,6 +34,7 @@ export function momentumFields({ momentum }, onChange) {
 
   function render() {
     if (momentum.kind === "off") return details.replaceChildren();
+    if (momentum.kind === "rank") return renderRank();
     const isReturn = momentum.signal === "return"; // 직접 정한 기준과 비례 방식은 수익률을 볼 때만 뜻이 있다
     const isProportional = isReturn && momentum.move === "proportional";
     const limit = isProportional ? "최대 " : "";
@@ -62,6 +63,18 @@ export function momentumFields({ momentum }, onChange) {
         "금도 내리는 추세이면 모두 팔아 채권으로 옮김",
       ),
       el("p", { class: "hint", text: "주식을 뺀 나머지 자산은 원래 비중에 비례해 줄이거나 늘립니다." }),
+    );
+  }
+
+  function renderRank() {
+    // 다른 전략에서 고른 방법이 여기에 없으면 기본값으로 돌린다.
+    if (!RANK_SIGNALS.some(({ code }) => code === momentum.signal)) momentum.signal = RANK_SIGNALS[0].code;
+    const every = select("every", "순위 확인 주기", MOMENTUM_CHECKS);
+    details.replaceChildren(
+      select("signal", "순위를 정하는 방법", RANK_SIGNALS, { term: "강한 자산으로 옮기기" }),
+      momentum.signal === "vote" ? every : pair(select("lookback", "수익률을 보는 기간", LOOKBACKS), every),
+      pair(number("up", "옮기는 폭 (%p)"), number("buffer", "순위를 바꿀 차이 (%p)")),
+      el("p", { class: "hint", text: "주식, 금, 국채 10년 중 가장 약한 자산을 줄이고 가장 강한 자산을 늘립니다. 비중이 0%인 자산은 사지 않습니다." }),
     );
   }
 

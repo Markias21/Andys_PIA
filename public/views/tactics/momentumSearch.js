@@ -4,7 +4,7 @@ import {
   ANY_SIGNAL,
   LOOKBACKS,
   MOMENTUM_GROUPS,
-  MOMENTUM_SIGNALS,
+  MOMENTUM_METHODS,
   MOMENTUM_SORTS,
   SCENARIOS,
   WITHOUT_MOMENTUM,
@@ -27,6 +27,7 @@ const conditions = {
   maxTrades: 3,
   sort: MOMENTUM_SORTS[0].code,
   isSteady: true,
+  isRecent: false,
   isEveryScenario: false,
 };
 let group = MOMENTUM_GROUPS[0];
@@ -63,13 +64,13 @@ export function momentumSearch(tools) {
         ratio(ranking.sharpe[index]),
         rate(ranking.mdd[index], 1),
         `${ranking.trades[index].toFixed(1)}회`,
-        `${ratio(ranking.firstSharpe[index])} / ${ratio(ranking.secondSharpe[index])}`,
+        [ranking.firstSharpe, ranking.secondSharpe, ranking.recentSharpe].map((values) => ratio(values[index])).join(" / "),
       ],
     });
     list.replaceChildren(
       el("p", { class: "ratio-total", role: "status", text: `${(settings.length - 1).toLocaleString()}개 중 ${found.length.toLocaleString()}개` }),
       dataTable(
-        ["설정", "연수익률", "샤프지수", "MDD", "한 해 거래", "앞 / 뒤 샤프"],
+        ["설정", "연수익률", "샤프지수", "MDD", "한 해 거래", "앞 / 뒤 / 10년 샤프"],
         [
           row(0, "쓰지 않음"),
           ...found.slice(0, shown).map((index, rank) => {
@@ -143,10 +144,10 @@ function summaryBox(settings, result) {
   const render = () =>
     table.replaceChildren(
       dataTable(
-        [group.label, "샤프지수", "연수익률", "MDD", "한 해 거래", "더 좋은 비율", "앞뒤 모두"],
+        [group.label, "샤프지수", "연수익률", "MDD", "한 해 거래", "더 좋은 비율", "앞뒤 모두", "최근 10년"],
         [
-          { isCurrent: true, cells: ["쓰지 않음", ratio(result.sharpe[0]), rate(result.cagr[0]), rate(result.mdd[0], 1), `${result.trades[0].toFixed(1)}회`, "-", "-"] },
-          ...summarizeMomentums(settings, result, group).map(({ name, count, sharpe, cagr, mdd, trades, better, steady }) => ({
+          { isCurrent: true, cells: ["쓰지 않음", ratio(result.sharpe[0]), rate(result.cagr[0]), rate(result.mdd[0], 1), `${result.trades[0].toFixed(1)}회`, "-", "-", "-"] },
+          ...summarizeMomentums(settings, result, group).map(({ name, count, sharpe, cagr, mdd, trades, better, steady, recent }) => ({
             cells: [
               [name, small(`${count.toLocaleString()}개`)],
               ratio(sharpe),
@@ -155,6 +156,7 @@ function summaryBox(settings, result) {
               `${trades.toFixed(1)}회`,
               rate(better, 0),
               rate(steady, 0),
+              rate(recent, 0),
             ],
           })),
         ],
@@ -221,7 +223,7 @@ function conditionFields(onChange, onScenarios) {
     {},
     field(
       "추세를 보는 방법",
-      selectInput([{ code: ANY_SIGNAL, label: "모든 방법" }, ...MOMENTUM_SIGNALS], conditions.signal, {
+      selectInput([{ code: ANY_SIGNAL, label: "모든 방법" }, ...MOMENTUM_METHODS], conditions.signal, {
         onchange: (event) => {
           conditions.signal = event.target.value;
           onChange();
@@ -246,6 +248,7 @@ function conditionFields(onChange, onScenarios) {
       }),
     ),
     check("isSteady", "앞뒤 기간 모두 쓰지 않을 때보다 좋은 것만", onChange, "앞뒤 기간 확인"),
+    check("isRecent", "최근 10년에도 쓰지 않을 때보다 좋은 것만", onChange),
     check("isEveryScenario", "세 가지 기준 모두에서 조건을 만족하는 것만", onScenarios),
   );
 }

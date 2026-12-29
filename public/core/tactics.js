@@ -1,6 +1,6 @@
 /** 전술 메뉴에서 고를 수 있는 것과 입력 검증. 계산은 backtest.js 가 한다. 화면의 비중과 비율은 % 단위다. */
 
-import { ASSETS, measure, momentumTilt, returnPanel, simulate } from "./backtest.js";
+import { ASSETS, laterPanel, laterTilt, measure, momentumTilt, returnPanel, simulate } from "./backtest.js";
 import { compare, isDecimal, sum } from "./decimal.js";
 import { MAX_ABOVE_PCT, MAX_BELOW_PCT } from "./rebalance.js";
 
@@ -41,10 +41,11 @@ export const CHECKS = [
 /** 범위로 고를 수 있는 값. 아래와 위에서 따로 고른다. */
 export const BANDS = [10, 15, 20, 25, 30];
 
-/** 추세 전략: 최근 주식 수익률이 좋으면 주식의 목표 비중을 늘리고, 나쁘면 줄인다. */
+/** 추세 전략: 주식의 추세에 따라 주식의 비중을 조절하거나, 자산끼리 비교해 약한 자산에서 강한 자산으로 옮긴다. */
 export const MOMENTUM_KINDS = [
   { code: "off", label: "쓰지 않음" },
   { code: "stock", label: "주식의 추세를 따름" },
+  { code: "rank", label: "강한 자산으로 옮김" },
 ];
 /** 추세를 보는 방법. vote 는 기간을 고르지 않는다. name 은 표에 쓰는 짧은 말이다. */
 export const MOMENTUM_SIGNALS = [
@@ -53,6 +54,14 @@ export const MOMENTUM_SIGNALS = [
   { code: "confirm", label: "한 기간과 12개월이 일치", name: "12개월 일치" },
   { code: "average", label: "평균 가격과 비교", name: "평균 비교" },
 ];
+/** 강한 자산으로 옮길 때 순위를 정하는 방법. */
+export const RANK_SIGNALS = [
+  { code: "vote", label: "여러 기간의 평균" },
+  { code: "return", label: "한 기간의 수익률" },
+];
+/** 탐색에서 거르는 방법. 순위 방식은 기간을 보는 방법과 상관없이 하나로 묶는다. */
+export const MOMENTUM_METHODS = [...MOMENTUM_SIGNALS, { code: "rank", label: "강한 자산으로 옮김", name: "강한 자산" }];
+const methodOf = ({ kind, signal }) => (kind === "rank" ? kind : signal);
 /** 한 해에 거래할 수 있는 횟수. 매월 확인하므로 12회면 제한이 없는 것과 같다. */
 export const TRADE_LIMITS = [
   ...[1, 2, 3, 4, 6].map((count) => ({ code: String(count), label: `${count}회` })),
@@ -149,7 +158,22 @@ function signalName(signal, lookback) {
 }
 
 /** 추세 전략의 이름. 결과를 바꾸는 설정 중에서 기본값과 다른 것만 덧붙인다. 예: "추세 6개월 +30/-10%p" */
-export function momentumName({ kind, signal, lookback, every, basis, high, low, move, up, down, slope, buffer, step, withGold }) {
+export function momentumName(momentum) {
+  return momentum.kind === "rank" ? rankName(momentum) : trendName(momentum);
+}
+
+function rankName({ signal, lookback, every, buffer, up }) {
+  const base = DEFAULTS.momentum;
+  const parts = [`강한 자산 ${rankPeriod(signal, lookback)}`];
+  if (every !== base.every) parts.push(`${every}개월마다`);
+  if (buffer !== base.buffer) parts.push(`완충 ${buffer}%p`);
+  if (up !== base.up) parts.push(`${up}%p`);
+  return parts.join(" ");
+}
+
+const rankPeriod = (signal, lookback) => (signal === "vote" ? "여러 기간" : `${lookback}개월`);
+
+function trendName({ kind, signal, lookback, every, basis, high, low, move, up, down, slope, buffer, step, withGold }) {
   if (kind === "off") return "추세 전략 안 씀";
   const base = DEFAULTS.momentum;
   const parts = [`추세 ${signalName(signal, lookback)}`];
@@ -164,8 +188,9 @@ export function momentumName({ kind, signal, lookback, every, basis, high, low, 
 }
 
 /** 설정을 빠짐없이 적은 이름. 탐색 결과를 두 줄로 보여줄 때 쓴다. */
-export function momentumParts({ signal, lookback, every, basis, high, low, move, up, down, slope, buffer, step, withGold }) {
+export function momentumParts({ kind, signal, lookback, every, basis, high, low, move, up, down, slope, buffer, step, withGold }) {
   const check = MOMENTUM_CHECKS.find(({ code }) => code === String(every)).label;
+  if (kind === "rank") return [`강한 자산 ${rankPeriod(signal, lookback)}, ${check}`, `완충 ${buffer}%p · ${up}%p 옮김`];
   const target = signal === "average" ? "평균 대비" : basis === "cash" ? "현금 대비" : `${high}% 이상, ${low}% 이하`;
   const way = move === "fixed" ? `완충 ${buffer}%p` : `비례 ${slope}배, 최소 ${step}%p`;
   return [`${signalName(signal, lookback)}, ${check}`, `${target} · ${way} · +${up}/-${down}%p${withGold ? " · 금 포함" : ""}`];
@@ -263,7 +288,14 @@ function parseMomentum(input) {
 
   const textOf = (key) => String(input[key] ?? "").trim();
   const [high, low, up, down, slope, buffer, step] = ["high", "low", "up", "down", "slope", "buffer", "step"].map(textOf);
-  const { signal } = input;
+  const { kind, signal } = input;
+  if (kind === "rank") {
+    if (!isChoice(RANK_SIGNALS, signal)) return fail("순위를 정하는 방법을 골라 주세요.");
+    if (!isPercent(up)) return fail("강한 자산으로 옮기는 폭은 0에서 100 사이의 숫자로 넣어 주세요.");
+    if (!isPercent(buffer)) return fail("순위가 바뀌었다고 보는 차이는 0에서 100 사이의 숫자로 넣어 주세요.");
+    const period = signal === "vote" ? base.lookback : Number(lookback);
+    return { momentum: { ...base, kind, signal, lookback: period, every: Number(every), up: Number(up), buffer: Number(buffer) }, problem: null };
+  }
   if (signal === "average" && lookback === "1") return fail("평균 가격과 비교하려면 기간을 2개월 이상으로 골라 주세요.");
   const isCustom = signal === "return" && input.basis === "custom";
   const isProportional = signal === "return" && input.move === "proportional";
@@ -275,7 +307,7 @@ function parseMomentum(input) {
   if (isProportional && !isPercent(step)) return fail("한 번에 옮기는 최소 폭은 0에서 100 사이의 숫자로 넣어 주세요.");
   return {
     momentum: {
-      kind: input.kind,
+      kind,
       signal,
       lookback: signal === "vote" ? base.lookback : Number(lookback),
       every: Number(every),
@@ -297,6 +329,7 @@ function parseMomentum(input) {
 /* ── 계산 연결 ──────────────────────────────────────────────── */
 
 const PERCENT = 100;
+const MONTHS_PER_YEAR = 12;
 
 /** 계산 엔진에 넘길 수익률과 규칙. 엔진은 소수를 쓴다. */
 export function engineInput(data, { stock, exposure, rule, cost, maxTrades, momentum }, scenario) {
@@ -321,10 +354,12 @@ export const engineMomentum = (momentum) => ({
   ...Object.fromEntries(MOMENTUM_PERCENTS.map((key) => [key, momentum[key] / PERCENT])),
 });
 
+const sharesOf = ({ weights }) => weights.map((weight) => weight / PERCENT);
+
 /** 한 조합을 한 기준으로 계산한다. onMonth 는 simulate 와 같다. */
 export function evaluate(data, combo, scenario, onMonth) {
   const { panel, options } = engineInput(data, combo, scenario);
-  const run = simulate(panel, combo.weights.map((weight) => weight / PERCENT), options, onMonth);
+  const run = simulate(panel, sharesOf(combo), options, onMonth);
   return { panel, values: run.values, metrics: measure(run, panel) };
 }
 
@@ -339,14 +374,61 @@ export function rulesToCompare({ below, above }) {
   ];
 }
 
-/** 추세 전략을 쓰지 않을 때, 다수결로 쓸 때, 기간별로 쓸 때. 나머지 설정은 지금 조합을 따른다. */
+/** 추세 전략을 쓰지 않을 때, 여러 기간으로 볼 때, 기간별로 볼 때. 나머지 설정은 지금 조합을 따른다. */
 export function momentumsToCompare(momentum) {
+  const kind = momentum.kind === "off" ? "stock" : momentum.kind;
   const signal = momentum.signal === "vote" ? "return" : momentum.signal;
   return [
     WITHOUT_MOMENTUM,
-    { ...momentum, kind: "stock", signal: "vote", lookback: WITHOUT_MOMENTUM.lookback, basis: "cash", move: "fixed" },
-    ...LOOKBACKS.filter(({ code }) => signal !== "average" || code !== "1").map(({ code }) => ({ ...momentum, kind: "stock", signal, lookback: Number(code) })),
+    { ...momentum, kind, signal: "vote", lookback: WITHOUT_MOMENTUM.lookback, basis: "cash", move: "fixed" },
+    ...LOOKBACKS.filter(({ code }) => signal !== "average" || code !== "1").map(({ code }) => ({ ...momentum, kind, signal, lookback: Number(code) })),
   ];
+}
+
+/** 성과를 견주어 볼 기간. years 가 null 이면 전체다. */
+export const PERIODS = [
+  { code: "all", label: "전체", years: null },
+  { code: "20", label: "20년", years: 20 },
+  { code: "10", label: "10년", years: 10 },
+  { code: "5", label: "5년", years: 5 },
+];
+
+/**
+ * 몇 년 전에 원래 비중으로 시작했을 때의 지표. 추세는 그 전의 수익률까지 보고 정한다.
+ * @param {number | null} years null 이면 전체 기간
+ */
+export function evaluateRecent(data, combo, scenario, years) {
+  const { panel, options } = engineInput(data, combo, scenario);
+  const from = years === null ? 0 : Math.max(panel.months.length - years * MONTHS_PER_YEAR, 0);
+  const later = laterPanel(panel, from);
+  const run = simulate(later, sharesOf(combo), { ...options, tilt: options.tilt && laterTilt(options.tilt, from) });
+  return {
+    ...measure(run, later),
+    growth: run.values.at(-1),
+    from: later.months[0],
+    tradesPerYear: run.rebalances / (later.months.length / MONTHS_PER_YEAR),
+  };
+}
+
+const ALL_STOCK = [100, 0, 0, 0, 0];
+const STOCK_AND_BOND = [60, 0, 40, 0, 0];
+
+/** 지금 비중을 여러 방법으로 굴린 것과 널리 쓰이는 비중. 지수, 환 노출, 비용은 지금 조합을 따른다. */
+export function methodsToCompare(combo) {
+  const plain = { ...combo, rule: DEFAULTS.rule, momentum: WITHOUT_MOMENTUM };
+  const trend = (changes) => ({ ...plain, momentum: { ...WITHOUT_MOMENTUM, kind: "stock", ...changes } });
+  const methods = [
+    { name: `리밸런싱 ${ruleParts(DEFAULTS.rule)[0]}`, combo: plain },
+    { name: "매년 12월 리밸런싱", combo: { ...plain, rule: { ...DEFAULTS.rule, kind: "december" } } },
+    { name: "리밸런싱 안 함", combo: { ...plain, rule: { ...DEFAULTS.rule, kind: "none" } } },
+    { name: "추세 다수결 ±20%p", combo: trend({}) },
+    { name: "추세 다수결 줄이기만 30%p", combo: trend({ up: 0, down: 30 }) },
+    { name: "강한 자산으로 20%p", combo: trend({ kind: "rank" }) },
+    { name: "주식 60 국채 40", combo: { ...plain, weights: STOCK_AND_BOND } },
+    { name: "주식 100", combo: { ...plain, weights: ALL_STOCK } },
+  ];
+  const isListed = methods.some((method) => isSameCombo(method.combo, combo));
+  return isListed ? methods : [{ name: "지금 조합", combo }, ...methods];
 }
 
 /** 아래와 위의 범위를 따로 바꾼 표의 줄(아래)과 칸(위). 지금 쓰는 범위가 목록에 없으면 넣는다. */
@@ -398,6 +480,7 @@ const GRID = {
     ...[0, 2, 5].map((buffer) => ({ move: "fixed", buffer })),
     ...[0.5, 1, 2].flatMap((slope) => [5, 10].map((step) => ({ move: "proportional", slope, step }))),
   ],
+  ranks: [5, 10, 15, 20, 30],
   ups: [0, 10, 20, 30],
   downs: [0, 10, 20, 30, 40, 60],
 };
@@ -444,6 +527,15 @@ export function momentumGrid(stock) {
   add({ signal: "vote" }, [cash], fixed, [false, true]);
   for (const lookback of lookbacks.slice(0, -1)) add({ signal: "confirm", lookback }, [cash], fixed, [false, true]); // 12개월은 return 과 같다
   for (const lookback of lookbacks.slice(1)) add({ signal: "average", lookback }, [cash], fixed, [false, true]);
+  // 순위 방식은 옮기는 폭이 하나뿐이라 줄이는 폭을 쓰지 않는다.
+  const ranks = GRID.ranks.map((up) => ({ up, down: base.down }));
+  for (const signal of [{ signal: "vote" }, ...lookbacks.map((lookback) => ({ signal: "return", lookback }))]) {
+    for (const { code: every } of MOMENTUM_CHECKS) {
+      for (const { buffer } of fixed) {
+        for (const amount of ranks) settings.push({ ...base, kind: "rank", ...signal, every: Number(every), buffer, ...amount });
+      }
+    }
+  }
   return settings;
 }
 
@@ -453,23 +545,24 @@ export const MOMENTUM_SORTS = [...SORTS, { code: "trades", label: "거래가 적
 /**
  * 조건에 맞는 추세 전략의 번호를 좋은 순서로 돌려준다. 0 번(쓰지 않음)은 비교 대상이므로 넣지 않는다.
  * @param {object[]} settings momentumGrid() 의 결과
- * @param {{signal: string, lookbacks: [number, number], maxLoss: number, maxTrades: number, isSteady: boolean, sort: string}} conditions
- *        signal 이 ANY_SIGNAL 이면 모든 방법에서 찾는다. 다수결은 기간을 고르지 않으므로 lookbacks 로 거르지 않는다.
- *        maxTrades 는 한 해의 평균 거래 횟수. isSteady 면 앞뒤 절반의 기간 모두에서 0 번보다 샤프지수가 높아야 한다.
+ * @param {{signal: string, lookbacks: [number, number], maxLoss: number, maxTrades: number, isSteady: boolean, isRecent: boolean, sort: string}} conditions
+ *        signal 은 MOMENTUM_METHODS 의 하나이고, ANY_SIGNAL 이면 모든 방법에서 찾는다. 여러 기간을 보는 설정은 기간을 고르지 않으므로 lookbacks 로 거르지 않는다.
+ *        maxTrades 는 한 해의 평균 거래 횟수. isSteady 면 앞뒤 절반의 기간 모두에서, isRecent 면 최근 10년에도 0 번보다 샤프지수가 높아야 한다.
  * @param {object} ranking 순위를 매길 기준의 계산 결과
  * @param {object[]} results 조건을 만족해야 하는 기준들의 계산 결과
  */
-export function findMomentums(settings, { signal, lookbacks: [from, to], maxLoss, maxTrades, isSteady, sort }, ranking, results) {
-  const isMatch = ({ mdd, trades, firstSharpe, secondSharpe }, index) =>
+export function findMomentums(settings, { signal, lookbacks: [from, to], maxLoss, maxTrades, isSteady, isRecent, sort }, ranking, results) {
+  const isMatch = ({ mdd, trades, firstSharpe, secondSharpe, recentSharpe }, index) =>
     mdd[index] * PERCENT >= -maxLoss &&
     trades[index] <= maxTrades &&
-    (!isSteady || (firstSharpe[index] > firstSharpe[0] && secondSharpe[index] > secondSharpe[0]));
+    (!isSteady || (firstSharpe[index] > firstSharpe[0] && secondSharpe[index] > secondSharpe[0])) &&
+    (!isRecent || recentSharpe[index] > recentSharpe[0]);
   const score = (index) => (sort === "trades" ? -ranking.trades[index] : ranking[sort][index]);
   return settings
     .map((_, index) => index)
     .filter((index) => {
       const setting = settings[index];
-      const isListed = signal === ANY_SIGNAL || setting.signal === signal;
+      const isListed = signal === ANY_SIGNAL || methodOf(setting) === signal;
       const isInRange = setting.signal === "vote" || (setting.lookback >= from && setting.lookback <= to);
       return index > 0 && isListed && isInRange && results.every((result) => isMatch(result, index));
     })
@@ -481,10 +574,10 @@ export const MOMENTUM_GROUPS = [
   {
     code: "signal",
     label: "방법",
-    nameOf: ({ signal, withGold }) => `${MOMENTUM_SIGNALS.find(({ code }) => code === signal).name}${withGold ? " + 금" : ""}`,
+    nameOf: (setting) => `${MOMENTUM_METHODS.find(({ code }) => code === methodOf(setting)).name}${setting.withGold ? " + 금" : ""}`,
   },
   { code: "lookback", label: "기간", nameOf: ({ signal, lookback }) => (signal === "vote" ? null : `${lookback}개월`) },
-  { code: "amount", label: "옮기는 폭", nameOf: ({ up, down }) => `+${up}/-${down}%p` },
+  { code: "amount", label: "옮기는 폭", nameOf: ({ kind, up, down }) => (kind === "rank" ? `강한 자산으로 ${up}%p` : `+${up}/-${down}%p`) },
   { code: "every", label: "확인 주기", nameOf: ({ every }) => MOMENTUM_CHECKS.find(({ code }) => code === String(every)).label },
 ];
 
@@ -493,8 +586,9 @@ const SUMMARY_METRICS = ["cagr", "sharpe", "mdd", "trades"];
 /**
  * 설정을 묶어 중앙값과, 추세 전략을 쓰지 않을 때(0 번)보다 나은 설정의 비율을 구한다.
  * 가장 좋은 하나가 아니라 묶음 전체를 보므로 우연히 잘 맞은 설정에 덜 흔들린다.
- * @returns {{name: string, count: number, cagr: number, sharpe: number, mdd: number, trades: number, better: number, steady: number}[]}
- *          better 는 샤프지수가 더 높은 비율, steady 는 앞뒤 절반의 기간 모두에서 더 높은 비율
+ * @returns {{name: string, count: number, cagr: number, sharpe: number, mdd: number, trades: number, better: number, steady: number, recent: number}[]}
+ *          better 는 샤프지수가 더 높은 비율, steady 는 앞뒤 절반의 기간 모두에서 더 높은 비율,
+ *          recent 는 최근 10년에 더 높은 비율
  */
 export function summarizeMomentums(settings, result, { nameOf }) {
   const groups = new Map();
@@ -504,9 +598,10 @@ export function summarizeMomentums(settings, result, { nameOf }) {
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(index);
   });
-  const { sharpe, firstSharpe, secondSharpe } = result;
+  const { sharpe, firstSharpe, secondSharpe, recentSharpe } = result;
   const isBetter = (index) => sharpe[index] > sharpe[0];
   const isSteady = (index) => firstSharpe[index] > firstSharpe[0] && secondSharpe[index] > secondSharpe[0];
+  const isRecent = (index) => recentSharpe[index] > recentSharpe[0];
   return [...groups].map(([name, indexes]) => {
     const shareOf = (test) => indexes.filter(test).length / indexes.length;
     const medianOf = (key) => Float64Array.from(indexes, (index) => result[key][index]).sort()[Math.floor(indexes.length / 2)];
@@ -516,6 +611,7 @@ export function summarizeMomentums(settings, result, { nameOf }) {
       ...Object.fromEntries(SUMMARY_METRICS.map((key) => [key, medianOf(key)])),
       better: shareOf(isBetter),
       steady: shareOf(isSteady),
+      recent: shareOf(isRecent),
     };
   });
 }

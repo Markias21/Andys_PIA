@@ -18,7 +18,7 @@ import {
   simulate,
   weightGrid,
 } from "../public/core/backtest.js";
-import { DEFAULT_COMBO, PRESETS, SCENARIOS, engineInput, engineMomentum, evaluate, momentumGrid, weightsText } from "../public/core/tactics.js";
+import { DEFAULT_COMBO, PRESETS, SCENARIOS, engineInput, engineMomentum, evaluate, evaluateRecent, momentumGrid, weightsText } from "../public/core/tactics.js";
 
 const DATA = JSON.parse(readFileSync(new URL("../public/data/tactics.json", import.meta.url), "utf8"));
 const RETURN_TOLERANCE = 0.0005; // 0.05%p
@@ -132,7 +132,7 @@ test("아래로 벗어난 범위와 위로 벗어난 범위를 따로 본다", (
   assert.equal(count([0.2, 0.8], -0.5, { below: 0.44, above: 0.12 }), 1);
 });
 
-const MOMENTUM = { signal: "return", lookback: 2, every: 1, basis: "custom", high: 0.1, low: 0, move: "fixed", up: 0.2, down: 0.3, slope: 1, buffer: 0, step: 0, withGold: false };
+const MOMENTUM = { kind: "stock", signal: "return", lookback: 2, every: 1, basis: "custom", high: 0.1, low: 0, move: "fixed", up: 0.2, down: 0.3, slope: 1, buffer: 0, step: 0, withGold: false };
 const shiftsOf = (panel, momentum) => momentumTilt(panel, momentum).stock;
 const rounded = (values) => Array.from(values, (value) => Number(value.toFixed(6)));
 
@@ -168,10 +168,10 @@ test("비례 방식은 최소 폭 이상 달라질 때만 목표를 바꾼다", 
   assert.deepEqual(rounded(shiftsOf(panel, momentum)), [0, 0.06, 0.06, 0.12, 0, 0.2]);
 });
 
-test("추세 설정을 한꺼번에 계산해도 하나씩 계산한 값과 같고, 앞뒤 절반의 샤프지수를 구한다", () => {
+test("추세 설정을 한꺼번에 계산해도 하나씩 계산한 값과 같고, 앞뒤 절반과 최근 10년의 샤프지수를 구한다", () => {
   const { panel, options } = engineInput(DATA, DEFAULT_COMBO, "krw");
   const grid = momentumGrid(60);
-  const chosen = [0, 1, 20000, 45000, 47500, grid.length - 1].map((index) => grid[index]);
+  const chosen = [0, 1, 20000, 45000, 47500, 56400, grid.length - 1].map((index) => grid[index]);
   const results = Object.fromEntries(MOMENTUM_METRICS.map((key) => [key, new Float64Array(chosen.length)]));
   const settings = chosen.map((momentum) => (momentum.kind === "off" ? null : engineMomentum(momentum)));
   scanMomentums(panel, [0.6, 0.1, 0.2, 0.1, 0], settings, options, results, 0, chosen.length);
@@ -182,6 +182,7 @@ test("추세 설정을 한꺼번에 계산해도 하나씩 계산한 값과 같�
     const half = Math.floor(panel.months.length / 2);
     const later = measure({ values: values.slice(half), rebalances: 0 }, { riskFree: panel.riskFree.slice(half), months: panel.months.slice(half) });
     assert.equal(results.secondSharpe[index], later.sharpe);
+    assert.equal(results.recentSharpe[index], evaluateRecent(DATA, { ...DEFAULT_COMBO, momentum }, "krw", 10).sharpe);
   });
 });
 
@@ -214,6 +215,45 @@ test("금도 추세를 따르면 내리는 동안 금을 팔아 두 채권에 �
   };
   assert.deepEqual(targets([0.6, 0.1, 0.2, 0.1, 0]), [0.6, 0, 0.266667, 0.133333, 0]);
   assert.deepEqual(targets([0.6, 0.4, 0, 0, 0]), [0.6, 0, 0, 0, 0.4]);
+});
+
+test("순위 방식은 가장 약한 자산에서 가장 강한 자산으로 옮기고, 정한 차이만큼 앞설 때만 순위를 바꾼다", () => {
+  const months = [[0.05, 0, 0.02], [0.03, 0.04, 0], [0, 0.1, 0.06]];
+  const panel = tiny(months.map(([stock, gold, bond]) => [stock, gold, bond, 0, 0]));
+  const ranks = (changes) => {
+    const { strong, weak } = momentumTilt(panel, { ...MOMENTUM, kind: "rank", lookback: 1, up: 0.2, ...changes });
+    return [Array.from(strong), Array.from(weak)];
+  };
+  assert.deepEqual(ranks({}), [[0, 1, 1], [1, 2, 0]]); // 0 주식, 1 금, 2 국채 10년
+  assert.deepEqual(ranks({ buffer: 0.02 }), [[0, 0, 1], [1, 2, 0]]); // 둘째 달에 금은 주식을 1%p 만 앞섰다
+  assert.deepEqual(ranks({ lookback: 2 })[0], [-1, 0, 1]);
+
+  const last = (weights, strong, weak) => {
+    let seen = null;
+    const tilt = { strong: [strong, strong], weak: [weak, weak], amount: 0.2 };
+    simulate(tiny([[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]), weights, { rule: { kind: "none" }, cost: 0, tilt }, (_, current) => (seen = rounded(current)));
+    return seen;
+  };
+  const weights = [0.6, 0.1, 0.2, 0.1, 0];
+  assert.deepEqual(last(weights, 1, 0), [0.4, 0.3, 0.2, 0.1, 0]);
+  assert.deepEqual(last(weights, 0, 1), [0.7, 0, 0.2, 0.1, 0]); // 가진 10% 만 판다
+  assert.deepEqual(last(weights, -1, -1), weights);
+  assert.deepEqual(last([0.6, 0, 0.4, 0, 0], 1, 0), [0.6, 0, 0.4, 0, 0]); // 조합에 없는 금은 사지 않는다
+});
+
+test("최근 몇 년의 성과는 그때 원래 비중으로 시작한 것으로 계산한다", () => {
+  const never = { ...DEFAULT_COMBO, rule: { ...DEFAULT_COMBO.rule, kind: "none" } };
+  const { panel } = engineInput(DATA, never, "krw");
+  const grown = [0.6, 0.1, 0.2, 0.1, 0].map((weight, asset) => panel.returns.slice(-120).reduce((value, row) => value * (1 + row[asset]), weight));
+  const recent = evaluateRecent(DATA, never, "krw", 10);
+  assertNear(recent.growth, grown.reduce((total, value) => total + value, 0), 1e-9, "리밸런싱하지 않은 자산의 배수");
+  assertNear((1 + recent.cagr) ** 10, recent.growth, 1e-9, "연수익률");
+  assert.equal(recent.from, panel.months.at(-120));
+
+  const combo = { ...DEFAULT_COMBO, momentum: { ...DEFAULT_COMBO.momentum, kind: "stock" } };
+  const { metrics } = evaluate(DATA, combo, "krw");
+  const whole = evaluateRecent(DATA, combo, "krw", null);
+  assert.deepEqual([whole.cagr, whole.mdd, whole.rebalances], [metrics.cagr, metrics.mdd, metrics.rebalances]);
 });
 
 test("한 해의 거래 한도를 다 쓰면 다음 해에 그때의 목표로 맞춘다", () => {

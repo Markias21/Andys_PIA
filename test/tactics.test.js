@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, findMomentums, isSameCombo, momentumGrid, momentumName, momentumsToCompare, parseCombo, summarizeMomentums, rulesToCompare } from "../public/core/tactics.js";
+import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, findMomentums, isSameCombo, methodsToCompare, momentumGrid, momentumName, momentumsToCompare, parseCombo, summarizeMomentums, rulesToCompare } from "../public/core/tactics.js";
 import { logTicks, niceTicks } from "../public/plots.js";
 
 const withChanges = (changes) => parseCombo({ ...DEFAULT_COMBO, ...changes });
@@ -92,11 +92,11 @@ test("추세 전략의 이름은 결과를 바꾸는 설정을 모두 구분한�
 
 test("추세 전략의 모든 설정은 입력 검증을 통과하고 이름이 서로 다르다", () => {
   const grid = momentumGrid(60);
-  assert.equal(grid.length, 1 + 12 * 3 * 9 * (15 * 7 + 8 * 4) + (12 + 2 * 23) * 3 * 3 * 23); // 기간, 주기, 방식, 폭과 기준. 뒤는 금과 다른 방법이다
+  assert.equal(grid.length, 1 + 12 * 3 * 9 * (15 * 7 + 8 * 4) + (12 + 2 * 23) * 3 * 3 * 23 + 13 * 3 * 3 * 5); // 기간, 주기, 방식, 폭과 기준. 뒤는 금과 다른 방법, 순위 방식이다
   assert.equal(new Set(grid.map(momentumName)).size, grid.length);
   for (const momentum of grid) assert.deepEqual(withChanges({ momentum }).combo?.momentum, momentum);
   assert.equal(momentumGrid(0).length, 1);
-  const high = momentumGrid(85).slice(1); // 100% 까지 15%p 만 늘릴 수 있다
+  const high = momentumGrid(85).slice(1).filter(({ kind }) => kind === "stock"); // 100% 까지 15%p 만 늘릴 수 있다
   assert.deepEqual([...new Set(high.map(({ up }) => up))].sort((a, b) => a - b), [0, 10, 15]);
 });
 
@@ -108,15 +108,20 @@ test("추세 전략은 거래 횟수와 앞뒤 기간의 조건으로 거르고,
     trades: [1, 3, 2, 1.5, 1],
     firstSharpe: [0.5, 0.6, 0.6, 0.6, 1.2],
     secondSharpe: [0.8, 0.9, 0.9, 0.9, 0.7],
+    recentSharpe: [1, 0.9, 1.1, 1, 1.2],
   };
-  const conditions = { signal: "any", lookbacks: [1, 12], maxLoss: 25, maxTrades: 3, isSteady: false, sort: "sharpe" };
+  const conditions = { signal: "any", lookbacks: [1, 12], maxLoss: 25, maxTrades: 3, isSteady: false, isRecent: false, sort: "sharpe" };
   const found = (changes, results = [result]) => findMomentums(settings, { ...conditions, ...changes }, result, results);
   assert.deepEqual(found({}), [4, 1, 2, 3]);
   assert.deepEqual(found({ isSteady: true }), [1, 2, 3]); // 4 번은 앞 절반에서만 좋았다
+  assert.deepEqual(found({ isRecent: true }), [4, 2]);
   assert.deepEqual(found({ maxTrades: 2, sort: "trades" }), [4, 3, 2]);
   assert.deepEqual(found({ lookbacks: [6, 6], maxLoss: 20 }), [4]);
   settings[3].signal = "vote"; // 다수결은 기간으로 거르지 않는다
   assert.deepEqual([found({ lookbacks: [1, 1] }), found({ signal: "vote" })], [[1, 3], [3]]);
+  settings[4].kind = "rank";
+  assert.deepEqual([found({ signal: "return" }), found({ signal: "rank" })], [[1, 2], [4]]);
+  delete settings[4].kind;
   assert.deepEqual(found({}, [result, { ...result, trades: [1, 9, 2, 1.5, 9] }]), [2, 3]);
 });
 
@@ -141,10 +146,26 @@ test("축의 눈금은 값을 모두 감싸고 읽기 쉬운 단위로 떨어진
 test("설정을 묶어 중앙값과 쓰지 않을 때보다 나은 비율을 구한다", () => {
   const settings = ["off", "a", "a", "a", "b", null].map((name) => ({ name }));
   const same = [0, 3, 1, 2, 5, 9];
-  const result = { cagr: same, mdd: same, trades: same, sharpe: [0.5, 0.6, 0.4, 0.7, 0.5, 9], firstSharpe: [0.5, 0.6, 0.6, 0.6, 0.6, 9], secondSharpe: [0.5, 0.4, 0.6, 0.6, 0.6, 9] };
+  const result = { cagr: same, mdd: same, trades: same, sharpe: [0.5, 0.6, 0.4, 0.7, 0.5, 9], firstSharpe: [0.5, 0.6, 0.6, 0.6, 0.6, 9], secondSharpe: [0.5, 0.4, 0.6, 0.6, 0.6, 9], recentSharpe: [0.5, 0.4, 0.4, 0.6, 0.6, 9] };
   const summary = summarizeMomentums(settings, result, { nameOf: ({ name }) => name });
   assert.deepEqual(summary, [
-    { name: "a", count: 3, cagr: 2, sharpe: 0.6, mdd: 2, trades: 2, better: 2 / 3, steady: 2 / 3 },
-    { name: "b", count: 1, cagr: 5, sharpe: 0.5, mdd: 5, trades: 5, better: 0, steady: 1 },
+    { name: "a", count: 3, cagr: 2, sharpe: 0.6, mdd: 2, trades: 2, better: 2 / 3, steady: 2 / 3, recent: 1 / 3 },
+    { name: "b", count: 1, cagr: 5, sharpe: 0.5, mdd: 5, trades: 5, better: 0, steady: 1, recent: 1 },
   ]);
+});
+
+test("강한 자산으로 옮기는 전략은 쓰는 값만 확인한다", () => {
+  const rank = (changes) => withMomentum({ kind: "rank", signal: "vote", ...changes });
+  assert.equal(comboName(rank({}).combo), "60/10/20/10/0 · 강한 자산 여러 기간");
+  assert.equal(comboName(rank({ signal: "return", lookback: "9", every: "3", up: "10", buffer: "2" }).combo), "60/10/20/10/0 · 강한 자산 9개월 3개월마다 완충 2%p 10%p");
+  assert.ok(isSameCombo(rank({ down: "x", step: "x", withGold: true, lookback: "3" }).combo, rank({}).combo));
+  assert.match(rank({ signal: "average" }).problem, /순위/);
+  assert.match(rank({ up: "x" }).problem, /강한 자산/);
+});
+
+test("방법별 비교에는 지금 조합이 한 번만 들어간다", () => {
+  assert.equal(methodsToCompare(DEFAULT_COMBO).length, 8);
+  const methods = methodsToCompare(withMomentum({ lookback: "7" }).combo);
+  assert.deepEqual([methods.length, methods[0].name], [9, "지금 조합"]);
+  for (const { combo } of methods) assert.equal(parseCombo(combo).problem, null);
 });
