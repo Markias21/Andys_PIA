@@ -54,6 +54,11 @@ export const MOMENTUM_SIGNALS = [
   { code: "confirm", label: "한 기간과 12개월이 일치", name: "12개월 일치" },
   { code: "average", label: "평균 가격과 비교", name: "평균 비교" },
 ];
+/** 다수결로 주식을 늘릴 때 줄이는 자산. */
+export const MOMENTUM_SOURCES = [
+  { code: "even", label: "나머지를 비례해서" },
+  { code: "weak", label: "약한 자산부터" },
+];
 /** 강한 자산으로 옮길 때 순위를 정하는 방법. */
 export const RANK_SIGNALS = [
   { code: "vote", label: "여러 기간의 평균" },
@@ -111,7 +116,7 @@ const DEFAULTS = {
     slope: 1,
     buffer: 5,
     step: 10,
-    withGold: false,
+    withGold: false, source: "even",
   },
 };
 
@@ -173,7 +178,7 @@ function rankName({ signal, lookback, every, buffer, up }) {
 
 const rankPeriod = (signal, lookback) => (signal === "vote" ? "여러 기간" : `${lookback}개월`);
 
-function trendName({ kind, signal, lookback, every, basis, high, low, move, up, down, slope, buffer, step, withGold }) {
+function trendName({ kind, signal, lookback, every, basis, high, low, move, up, down, slope, buffer, step, withGold, source }) {
   if (kind === "off") return "추세 전략 안 씀";
   const base = DEFAULTS.momentum;
   const parts = [`추세 ${signalName(signal, lookback)}`];
@@ -183,17 +188,18 @@ function trendName({ kind, signal, lookback, every, basis, high, low, move, up, 
   if (move === "proportional") parts.push(`비례 ${slope}배`);
   if (move === "proportional" && step !== base.step) parts.push(`최소 ${step}%p`);
   if (up !== base.up || down !== base.down) parts.push(`+${up}/-${down}%p`);
+  if (source === "weak") parts.push("약한 자산부터");
   if (withGold) parts.push("금 포함");
   return parts.join(" ");
 }
 
 /** 설정을 빠짐없이 적은 이름. 탐색 결과를 두 줄로 보여줄 때 쓴다. */
-export function momentumParts({ kind, signal, lookback, every, basis, high, low, move, up, down, slope, buffer, step, withGold }) {
+export function momentumParts({ kind, signal, lookback, every, basis, high, low, move, up, down, slope, buffer, step, withGold, source }) {
   const check = MOMENTUM_CHECKS.find(({ code }) => code === String(every)).label;
   if (kind === "rank") return [`강한 자산 ${rankPeriod(signal, lookback)}, ${check}`, `완충 ${buffer}%p · ${up}%p 옮김`];
   const target = signal === "average" ? "평균 대비" : basis === "cash" ? "현금 대비" : `${high}% 이상, ${low}% 이하`;
   const way = move === "fixed" ? `완충 ${buffer}%p` : `비례 ${slope}배, 최소 ${step}%p`;
-  return [`${signalName(signal, lookback)}, ${check}`, `${target} · ${way} · +${up}/-${down}%p${withGold ? " · 금 포함" : ""}`];
+  return [`${signalName(signal, lookback)}, ${check}`, `${target} · ${way} · +${up}/-${down}%p${source === "weak" ? " · 약한 자산부터" : ""}${withGold ? " · 금 포함" : ""}`];
 }
 
 /** 예: "환노출 50% + 환헤지 50%" */
@@ -321,6 +327,8 @@ function parseMomentum(input) {
       buffer: isProportional ? base.buffer : Number(buffer),
       step: isProportional ? Number(step) : base.step,
       withGold: input.withGold === true,
+      // 주식을 늘리지 않으면 무엇을 줄일지 정할 일이 없다.
+      source: signal === "vote" && Number(up) > 0 && input.source === "weak" ? "weak" : base.source,
     },
     problem: null,
   };
@@ -381,7 +389,7 @@ export function momentumsToCompare(momentum) {
   return [
     WITHOUT_MOMENTUM,
     { ...momentum, kind, signal: "vote", lookback: WITHOUT_MOMENTUM.lookback, basis: "cash", move: "fixed" },
-    ...LOOKBACKS.filter(({ code }) => signal !== "average" || code !== "1").map(({ code }) => ({ ...momentum, kind, signal, lookback: Number(code) })),
+    ...LOOKBACKS.filter(({ code }) => signal !== "average" || code !== "1").map(({ code }) => ({ ...momentum, kind, signal, lookback: Number(code), source: WITHOUT_MOMENTUM.source })),
   ];
 }
 
@@ -412,7 +420,7 @@ export function evaluateRecent(data, combo, scenario, years) {
   };
 }
 
-const isPlainVote = ({ signal, withGold }) => signal === "vote" && !withGold;
+const isPlainVote = ({ signal, withGold, source }) => signal === "vote" && !withGold && source === "even";
 
 /**
  * 두 추세 전략의 설정을 바꿔 가며 계산한 성과. 두 전략 모두 여러 기간(3, 6, 9, 12개월)을 보는 설정만 쓴다.
@@ -454,6 +462,7 @@ export function methodsToCompare(combo) {
     { name: "매년 12월 리밸런싱", combo: { ...plain, rule: { ...DEFAULTS.rule, kind: "december" } } },
     { name: "리밸런싱 안 함", combo: { ...plain, rule: { ...DEFAULTS.rule, kind: "none" } } },
     { name: "추세 다수결 ±20%p", combo: trend({}) },
+    { name: "추세 다수결 ±20%p 약한 자산부터", combo: trend({ source: "weak" }) },
     { name: "추세 다수결 줄이기만 30%p", combo: trend({ up: 0, down: 30 }) },
     { name: "강한 자산으로 20%p", combo: trend({ kind: "rank" }) },
     { name: "주식 60 국채 40", combo: { ...plain, weights: STOCK_AND_BOND } },
@@ -541,7 +550,7 @@ export function momentumGrid(stock) {
       for (const basis of bases) {
         for (const move of moves) {
           for (const amount of amounts) {
-            if (!isDistinct(basis, amount)) continue;
+            if (!isDistinct(basis, amount) || (setting.source === "weak" && amount.up === 0)) continue;
             // 최소 폭보다 적게 옮기도록 정하면 한 번도 움직이지 않는다.
             if (move.move === "proportional" && Math.max(amount.up, amount.down) < move.step) continue;
             for (const withGold of golds) settings.push({ ...base, ...setting, every: Number(every), ...basis, ...move, ...amount, withGold });
@@ -557,6 +566,7 @@ export function momentumGrid(stock) {
   // 다른 방법과 금은 수가 너무 많아지지 않도록 기준과 옮기는 방식을 하나로 둔다.
   for (const lookback of lookbacks) add({ signal: "return", lookback }, [cash], fixed, [true]);
   add({ signal: "vote" }, [cash], fixed, [false, true]);
+  add({ signal: "vote", source: "weak" }, [cash], fixed, [false]);
   for (const lookback of lookbacks.slice(0, -1)) add({ signal: "confirm", lookback }, [cash], fixed, [false, true]); // 12개월은 return 과 같다
   for (const lookback of lookbacks.slice(1)) add({ signal: "average", lookback }, [cash], fixed, [false, true]);
   // 순위 방식은 옮기는 폭이 하나뿐이라 줄이는 폭을 쓰지 않는다.
@@ -606,7 +616,7 @@ export const MOMENTUM_GROUPS = [
   {
     code: "signal",
     label: "방법",
-    nameOf: (setting) => `${MOMENTUM_METHODS.find(({ code }) => code === methodOf(setting)).name}${setting.withGold ? " + 금" : ""}`,
+    nameOf: (setting) => `${MOMENTUM_METHODS.find(({ code }) => code === methodOf(setting)).name}${setting.source === "weak" ? " + 약한 자산부터" : ""}${setting.withGold ? " + 금" : ""}`,
   },
   { code: "lookback", label: "기간", nameOf: ({ signal, lookback }) => (signal === "vote" ? null : `${lookback}개월`) },
   { code: "amount", label: "옮기는 폭", nameOf: ({ kind, up, down }) => (kind === "rank" ? `강한 자산으로 ${up}%p` : `+${up}/-${down}%p`) },

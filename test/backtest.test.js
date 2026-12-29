@@ -256,6 +256,38 @@ test("최근 몇 년의 성과는 그때 원래 비중으로 시작한 것으로
   assert.deepEqual([whole.cagr, whole.mdd, whole.rebalances], [metrics.cagr, metrics.mdd, metrics.rebalances]);
 });
 
+test("약한 자산부터 줄이면 주식을 늘리는 달에만 수익률이 낮은 자산부터 줄인다", () => {
+  const row = [0.02, 0.01, -0.01, 0.001, 0];
+  const rising = Array.from({ length: 14 }, () => row);
+  const goldFalls = Array.from({ length: 12 }, () => [0.02, -0.05, 0.02, 0.001, 0]);
+  const falling = Array.from({ length: 14 }, () => [-0.05, 0, 0.01, 0.001, 0]);
+  const panel = tiny([...rising, ...goldFalls, ...falling]);
+  const momentum = { ...MOMENTUM, signal: "vote", basis: "cash", up: 0.25, down: 0.2, source: "weak" };
+  const tilt = momentumTilt(panel, momentum);
+  assert.equal(tilt.sources[9], null); // 12개월 수익률을 알기 전에는 비례해서 줄인다
+  assert.deepEqual(tilt.sources[12], [2, 3, 1]); // 1 금, 2 국채 10년, 3 단기채
+  assert.equal(tilt.sources[25][0], 1);
+  assert.equal(tilt.sources.at(-1), null);
+
+  const last = (weights, stock, sources) => {
+    let seen = null;
+    const flat = tiny([[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]);
+    simulate(flat, weights, { rule: { kind: "none" }, cost: 0, tilt: { stock: [stock, stock], sources: [sources, sources] } }, (_, current) => (seen = rounded(current)));
+    return seen;
+  };
+  assert.deepEqual(last([0.6, 0.1, 0.2, 0.1, 0], 0.25, [2, 3, 1]), [0.85, 0.1, 0, 0.05, 0]);
+  assert.deepEqual(last([0.6, 0.1, 0.1, 0.1, 0.1], 0.5, [1, 2, 3]), [1, 0, 0, 0, 0]); // 현금은 마지막에 줄인다
+  assert.deepEqual(last([0.6, 0.1, 0.2, 0.1, 0], -0.2, null), [0.4, 0.15, 0.3, 0.15, 0]);
+});
+
+test("전부 줄인 자산에 소수점 오차가 남아도 리밸런싱하지 않는다", () => {
+  const months = Array.from({ length: 4 }, () => [0, 0.5, 0, 0, 0]); // 다 판 금만 크게 오른다
+  const tilt = { stock: months.map(() => 0.1), sources: months.map(() => [1, 2, 3]) };
+  assert.ok(0.6 + 0.1 - 0.6 !== 0.1); // 오차가 남는 폭
+  const { rebalances } = simulate(tiny(months), [0.6, 0.1, 0.2, 0.1, 0], { rule: { kind: "band", below: 0.2, above: 0.2, check: "monthly" }, cost: 0, tilt });
+  assert.equal(rebalances, 1);
+});
+
 test("점도표의 값은 설정마다 따로 계산한 성과와 같다", () => {
   for (const years of [null, 10]) {
     const { base, groups } = strategyDots(DATA, DEFAULT_COMBO, "krw", years);

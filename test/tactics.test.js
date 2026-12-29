@@ -92,7 +92,7 @@ test("추세 전략의 이름은 결과를 바꾸는 설정을 모두 구분한�
 
 test("추세 전략의 모든 설정은 입력 검증을 통과하고 이름이 서로 다르다", () => {
   const grid = momentumGrid(60);
-  assert.equal(grid.length, 1 + 12 * 3 * 9 * (15 * 7 + 8 * 4) + (12 + 2 * 23) * 3 * 3 * 23 + 13 * 3 * 3 * 5); // 기간, 주기, 방식, 폭과 기준. 뒤는 금과 다른 방법, 순위 방식이다
+  assert.equal(grid.length, 1 + 12 * 3 * 9 * (15 * 7 + 8 * 4) + (12 + 2 * 23) * 3 * 3 * 23 + 13 * 3 * 3 * 5 + 3 * 3 * 18); // 기간, 주기, 방식, 폭과 기준. 뒤는 금과 다른 방법, 순위 방식, 약한 자산부터 줄이기다
   assert.equal(new Set(grid.map(momentumName)).size, grid.length);
   for (const momentum of grid) assert.deepEqual(withChanges({ momentum }).combo?.momentum, momentum);
   assert.equal(momentumGrid(0).length, 1);
@@ -164,8 +164,18 @@ test("강한 자산으로 옮기는 전략은 쓰는 값만 확인한다", () =>
 });
 
 test("방법별 비교에는 지금 조합이 한 번만 들어간다", () => {
-  assert.equal(methodsToCompare(DEFAULT_COMBO).length, 8);
+  assert.equal(methodsToCompare(DEFAULT_COMBO).length, 9);
   const methods = methodsToCompare(withMomentum({ lookback: "7" }).combo);
-  assert.deepEqual([methods.length, methods[0].name], [9, "지금 조합"]);
+  assert.deepEqual([methods.length, methods[0].name], [10, "지금 조합"]);
   for (const { combo } of methods) assert.equal(parseCombo(combo).problem, null);
+});
+
+test("약한 자산부터 줄이기는 다수결로 주식을 늘릴 때만 남는다", () => {
+  const weak = (changes) => withMomentum({ kind: "stock", signal: "vote", source: "weak", ...changes }).combo;
+  assert.equal(comboName(weak({})), "60/10/20/10/0 · 추세 다수결 약한 자산부터");
+  for (const changes of [{ up: "0" }, { signal: "return" }, { source: "x" }, { source: undefined }]) {
+    assert.equal(weak(changes).momentum.source, "even");
+  }
+  const compared = momentumsToCompare(weak({}).momentum);
+  assert.deepEqual([compared[1].source, compared[2].source], ["weak", "even"]);
 });

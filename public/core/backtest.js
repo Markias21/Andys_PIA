@@ -69,7 +69,7 @@ export function returnPanel(data, { scenario, stock, exposure }) {
 /**
  * @typedef {{kind: "stock" | "rank", signal: "return" | "vote" | "confirm" | "average", lookback: number, every: number,
  *            basis: "cash" | "custom", high: number, low: number, move: "fixed" | "proportional",
- *            up: number, down: number, slope: number, buffer: number, step: number, withGold: boolean}} Momentum
+ *            up: number, down: number, slope: number, buffer: number, step: number, withGold: boolean, source: "even" | "weak"}} Momentum
  *          signal 은 추세를 보는 방법이다. return 은 lookback 개월의 수익률, vote 는 여러 기간의 다수결,
  *          confirm 은 lookback 개월과 긴 기간이 일치하는지, average 는 lookback 개월의 평균 가격과 비교한다.
  *          every 개월마다 확인한다. basis 와 high, low, 그리고 move 의 proportional 은 return 에만 쓴다.
@@ -77,11 +77,13 @@ export function returnPanel(data, { scenario, stock, exposure }) {
  *          거래를 줄이는 값이 둘 있다. buffer(fixed)는 기준을 이만큼 더 넘어야 추세가 바뀐 것으로 보고,
  *          step(proportional)은 비중을 이만큼 이상 옮길 때만 목표를 바꾼다.
  *          withGold 면 금이 내리는 추세일 때 금을 모두 판다.
+ *          source 는 주식을 늘릴 때 줄이는 자산이다. even 은 나머지 전부를 비례해서, weak 는 최근 수익률이 낮은 자산부터 줄인다.
  *          kind 가 rank 면 RANKED 의 자산끼리 수익률을 비교해 가장 약한 자산에서 가장 강한 자산으로 up 만큼 옮긴다.
  *          이때 signal 은 return(한 기간) 이거나 vote(여러 기간의 평균) 이고, buffer 만큼 앞서야 순위를 바꾼다.
- * @typedef {{stock: ArrayLike<number>, isGoldOut?: ArrayLike<number> | null}
+ * @typedef {{stock: ArrayLike<number>, isGoldOut?: ArrayLike<number> | null, sources?: (number[] | null)[] | null}
  *           | {strong: ArrayLike<number>, weak: ArrayLike<number>, amount: number}} Tilt
- *          달마다 주식의 목표 비중을 옮길 폭과 금을 팔지, 또는 가장 강한 자산과 약한 자산의 번호(아직 모르면 NO_ASSET)와 옮길 폭
+ *          달마다 주식의 목표 비중을 옮길 폭과 금을 팔지, 또는 가장 강한 자산과 약한 자산의 번호(아직 모르면 NO_ASSET)와 옮길 폭.
+ *          sources 는 주식을 늘리는 달에 먼저 줄일 자산의 순서이고, null 이면 비례해서 줄인다.
  */
 
 const VOTE_LOOKBACKS = [3, 6, 9, 12];
@@ -90,6 +92,8 @@ const CONFIRM_LOOKBACK = 12;
 /** 순위를 비교하는 자산. 단기채와 현금은 거의 움직이지 않아 넣지 않는다. */
 const RANKED = [STOCK, GOLD, ASSETS.indexOf("bond10")];
 const NO_ASSET = -1;
+/** 주식을 늘릴 때 약한 순서로 줄이는 자산. 조합에 현금이 있으면 마지막에 줄인다. */
+const SOURCES = [GOLD, ...BONDS];
 
 /** 달마다 그달 말까지 lookback 개월의 수익률과 현금 수익률. 기간이 모자라면 NaN 이다. */
 function trailingReturns({ returns, riskFree }, asset, lookback) {
@@ -193,7 +197,24 @@ export function trendReader(panel) {
       return { strong, weak };
     });
   };
-  return { trendsOf, ranksOf, readingsOf, checksOf };
+
+  /** 주식이 오르는 동안 달마다 약한 자산부터 늘어놓은 순서. 다른 자산이 지금 첫째보다 buffer 이상 약할 때만 바꾼다. */
+  const sourcesOf = (momentum) =>
+    once(`sources ${momentum.signal} ${momentum.lookback} ${momentum.every} ${momentum.buffer}`, () => {
+      const scores = new Map(SOURCES.map((asset) => [asset, scoresOf(asset, momentum)]));
+      const checks = checksOf(momentum.every);
+      let order = null;
+      return Array.from(trendsOf(STOCK, momentum), (trend, t) => {
+        const scoreOf = (asset) => scores.get(asset)[t];
+        if (trend <= 0) order = null;
+        else if (checks[t] && !SOURCES.some((asset) => Number.isNaN(scoreOf(asset)))) {
+          const now = [...SOURCES].sort((a, b) => scoreOf(a) - scoreOf(b));
+          if (order === null || scoreOf(now[0]) <= scoreOf(order[0]) - momentum.buffer) order = now;
+        }
+        return order;
+      });
+    });
+  return { trendsOf, ranksOf, sourcesOf, readingsOf, checksOf };
 }
 
 /**
@@ -204,10 +225,14 @@ export function trendReader(panel) {
  * @returns {Tilt}
  */
 export function momentumTilt(panel, momentum, reader = trendReader(panel)) {
-  const { kind, move, up, down, withGold } = momentum;
+  const { kind, move, up, down, withGold, source } = momentum;
   if (kind === "rank") return { ...reader.ranksOf(momentum), amount: up };
   const stock = move === "proportional" ? proportionalShifts(momentum, reader) : fixedShifts(reader.trendsOf(STOCK, momentum), up, down);
-  return { stock, isGoldOut: withGold ? reader.trendsOf(GOLD, momentum).map((trend) => (trend < 0 ? 1 : 0)) : null };
+  return {
+    stock,
+    isGoldOut: withGold ? reader.trendsOf(GOLD, momentum).map((trend) => (trend < 0 ? 1 : 0)) : null,
+    sources: source === "weak" ? reader.sourcesOf(momentum) : null,
+  };
 }
 
 // 수만 번 부르므로 아래 둘은 배열을 만드는 함수 대신 반복문을 쓴다.
@@ -245,12 +270,13 @@ function nextTrend(trend, recent, upper, lower, buffer) {
 }
 
 /** 두 달의 목표를 정하는 값이 같은지. 같으면 목표를 다시 계산하지 않는다. */
-function isSameTilt({ stock, isGoldOut, strong, weak }, a, b) {
-  return strong ? strong[a] === strong[b] && weak[a] === weak[b] : stock[a] === stock[b] && isGoldOut?.[a] === isGoldOut?.[b];
+function isSameTilt({ stock, isGoldOut, sources, strong, weak }, a, b) {
+  if (strong) return strong[a] === strong[b] && weak[a] === weak[b];
+  return stock[a] === stock[b] && isGoldOut?.[a] === isGoldOut?.[b] && sources?.[a] === sources?.[b];
 }
 
 const tiltedTargets = (weights, tilt, t) =>
-  tilt.strong ? rankedTargets(weights, tilt.strong[t], tilt.weak[t], tilt.amount) : trendTargets(weights, tilt.stock[t], tilt.isGoldOut?.[t]);
+  tilt.strong ? rankedTargets(weights, tilt.strong[t], tilt.weak[t], tilt.amount) : trendTargets(weights, tilt.stock[t], tilt.isGoldOut?.[t], tilt.sources?.[t]);
 
 /** 가장 약한 자산에서 가장 강한 자산으로 옮긴다. 조합에 없는 자산은 사지 않고, 약한 자산은 가진 만큼만 판다. */
 function rankedTargets(weights, strong, weak, amount) {
@@ -264,16 +290,25 @@ function rankedTargets(weights, strong, weak, amount) {
 
 /**
  * 추세에 따라 옮긴 목표 비중. 처음부터 주식이 없는 조합은 주식을 옮기지 않는다.
- * 주식을 뺀 나머지는 원래 비중에 비례해 나누고, 나머지가 없으면 현금으로 채운다. 판 금은 두 채권에 비례해 나누고, 채권이 없으면 현금으로 둔다.
+ * 주식을 뺀 나머지는 원래 비중에 비례해 나누고(sources 가 있으면 그 순서대로 줄이고), 나머지가 없으면 현금으로 채운다. 판 금은 두 채권에 비례해 나누고, 채권이 없으면 현금으로 둔다.
  */
-function trendTargets(weights, shift, isGoldOut) {
+function trendTargets(weights, shift, isGoldOut, sources) {
   const targets = Float64Array.from(weights);
   if (weights[STOCK] > 0) {
     const stock = Math.min(Math.max(weights[STOCK] + shift, 0), 1);
     const rest = 1 - weights[STOCK];
     const hasRest = rest > WEIGHT_TOLERANCE;
-    for (let j = 0; j < weights.length; j++) targets[j] = hasRest ? (weights[j] / rest) * (1 - stock) : 0;
-    if (!hasRest) targets[CASH] = 1 - stock;
+    if (sources) {
+      let needed = stock - weights[STOCK];
+      for (const j of [...sources, CASH]) {
+        const moved = Math.min(needed, weights[j]);
+        targets[j] -= moved;
+        needed -= moved;
+      }
+    } else {
+      for (let j = 0; j < weights.length; j++) targets[j] = hasRest ? (weights[j] / rest) * (1 - stock) : 0;
+      if (!hasRest) targets[CASH] = 1 - stock;
+    }
     targets[STOCK] = stock;
   }
   if (isGoldOut) {
@@ -352,7 +387,7 @@ function needsRebalance(current, weights, rule, month) {
   if (rule.kind === "december") return isDecember;
   if (rule.check === "december" && !isDecember) return false;
   for (let j = 0; j < weights.length; j++) {
-    if (weights[j] === 0) continue;
+    if (weights[j] < WEIGHT_TOLERANCE) continue; // 전부 판 자산에 소수점 오차가 남아도 0 으로 본다
     const drift = current[j] / weights[j] - 1;
     if (drift <= BAND_TOLERANCE - rule.below || drift >= rule.above - BAND_TOLERANCE) return true;
   }
@@ -373,8 +408,10 @@ export const laterPanel = ({ returns, riskFree, months }, from) => ({
 });
 
 /** from 번째 달부터의 Tilt. 그 전의 수익률까지 보고 정한 추세를 그대로 쓴다. */
-export const laterTilt = ({ stock, isGoldOut, strong, weak, amount }, from) =>
-  strong ? { strong: strong.slice(from), weak: weak.slice(from), amount } : { stock: stock.slice(from), isGoldOut: isGoldOut?.slice(from) };
+export const laterTilt = ({ stock, isGoldOut, sources, strong, weak, amount }, from) =>
+  strong
+    ? { strong: strong.slice(from), weak: weak.slice(from), amount }
+    : { stock: stock.slice(from), isGoldOut: isGoldOut?.slice(from), sources: sources?.slice(from) };
 
 /* ── 지표 ───────────────────────────────────────────────────── */
 
