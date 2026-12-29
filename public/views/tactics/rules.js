@@ -15,7 +15,9 @@ import {
   ruleName,
   ruleParts,
   rulesToCompare,
+  strategyDots,
 } from "../../core/tactics.js";
+import { plotLegend, scatterPlot } from "../../plots.js";
 import { card, el, help } from "../../ui.js";
 import { dataTable, rate, ratio, scenarioPicker, segmented, small } from "./shared.js";
 
@@ -46,7 +48,15 @@ export function rulesScreen(data, tools) {
   const body = el("div", { class: "stack" });
   const measure = (target) => evaluateRecent(data, target, tools.currentScenario(), period.years);
   const render = () =>
-    body.replaceChildren(methodCard(measure, combo), gridCard(measure, combo), listCard(measure, combo), momentumCard(measure, combo));
+    body.replaceChildren(
+      ...[
+        methodCard(measure, combo),
+        dotsCard(strategyDots(data, combo, tools.currentScenario(), period.years)),
+        gridCard(measure, combo),
+        listCard(measure, combo),
+        momentumCard(measure, combo),
+      ].filter(Boolean),
+    );
   render();
   return [
     card(
@@ -88,6 +98,37 @@ function methodCard(measure, combo) {
       "방법별 성과",
     ),
     el("p", { class: "hint", text: `${rows[0].metrics.from}부터의 성과입니다. 짧은 기간은 그때의 시장에 크게 좌우되므로 전체 기간과 함께 보세요.` }),
+  );
+}
+
+/** 두 추세 전략의 설정마다 점을 하나씩 찍는다. 리밸런싱만 한 결과를 기준선으로 긋는다. */
+function dotsCard({ base, groups }) {
+  if (groups.length === 0) return null;
+  const at = ({ mdd, cagr }) => ({ x: mdd, y: cagr });
+  const baseColor = groups.length;
+  const basePoint = { name: "리밸런싱만", color: baseColor, ...at(base) };
+  const betterShare = ({ dots }) => dots.filter(({ metrics }) => metrics.sharpe > base.sharpe).length / dots.length;
+  const shares = groups.map((group) => `${group.name} ${rate(betterShare(group), 0)}`).join(", ");
+  return card(
+    el("div", { class: "card__title" }, el("h2", { text: "점도표" }), help("점도표")),
+    plotLegend([...groups.map(({ name }, color) => ({ name, color })), basePoint]),
+    scatterPlot({
+      clouds: groups.map(({ dots }, color) => ({
+        color,
+        x: dots.map(({ metrics }) => metrics.mdd),
+        y: dots.map(({ metrics }) => metrics.cagr),
+        nameAt: (index) => momentumName(dots[index].momentum),
+      })),
+      points: [basePoint, ...groups.map(({ name, main }, color) => ({ name: `${name} (기본 설정)`, color, ...at(main) }))],
+      guide: at(base),
+      format: (value) => rate(value, 1),
+      formatTick: (value) => rate(value, 1).replace(".0%", "%"),
+      xLabel: "MDD",
+      yLabel: "연수익률",
+      label: "두 추세 전략의 설정별 MDD와 연수익률",
+    }),
+    el("p", { class: "hint", text: "점선보다 오른쪽 위에 있으면 리밸런싱만 할 때보다 더 벌고 덜 떨어진 설정입니다." }),
+    el("p", { class: "hint", text: `리밸런싱보다 샤프지수가 높은 설정: ${shares}` }),
   );
 }
 

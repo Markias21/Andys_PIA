@@ -1,6 +1,6 @@
 /** 전술 메뉴에서 고를 수 있는 것과 입력 검증. 계산은 backtest.js 가 한다. 화면의 비중과 비율은 % 단위다. */
 
-import { ASSETS, laterPanel, laterTilt, measure, momentumTilt, returnPanel, simulate } from "./backtest.js";
+import { ASSETS, coreMetrics, laterPanel, laterTilt, measure, momentumTilt, returnPanel, simulate, trendReader } from "./backtest.js";
 import { compare, isDecimal, sum } from "./decimal.js";
 import { MAX_ABOVE_PCT, MAX_BELOW_PCT } from "./rebalance.js";
 
@@ -393,13 +393,15 @@ export const PERIODS = [
   { code: "5", label: "5년", years: 5 },
 ];
 
+const startOf = ({ months }, years) => (years === null ? 0 : Math.max(months.length - years * MONTHS_PER_YEAR, 0));
+
 /**
  * 몇 년 전에 원래 비중으로 시작했을 때의 지표. 추세는 그 전의 수익률까지 보고 정한다.
  * @param {number | null} years null 이면 전체 기간
  */
 export function evaluateRecent(data, combo, scenario, years) {
   const { panel, options } = engineInput(data, combo, scenario);
-  const from = years === null ? 0 : Math.max(panel.months.length - years * MONTHS_PER_YEAR, 0);
+  const from = startOf(panel, years);
   const later = laterPanel(panel, from);
   const run = simulate(later, sharesOf(combo), { ...options, tilt: options.tilt && laterTilt(options.tilt, from) });
   return {
@@ -408,6 +410,36 @@ export function evaluateRecent(data, combo, scenario, years) {
     from: later.months[0],
     tradesPerYear: run.rebalances / (later.months.length / MONTHS_PER_YEAR),
   };
+}
+
+const isPlainVote = ({ signal, withGold }) => signal === "vote" && !withGold;
+
+/**
+ * 두 추세 전략의 설정을 바꿔 가며 계산한 성과. 두 전략 모두 여러 기간(3, 6, 9, 12개월)을 보는 설정만 쓴다.
+ * 주식이 없으면 비교할 설정이 없으므로 groups 가 비어 있다.
+ * @param {number | null} years evaluateRecent 와 같다
+ * @returns {{base: object, groups: {name: string, main: object, dots: {momentum: object, metrics: object}[]}[]}}
+ *          base 는 추세 전략 없이, main 은 기본 설정으로 계산한 지표
+ */
+export function strategyDots(data, combo, scenario, years) {
+  const { panel, options } = engineInput(data, { ...combo, momentum: WITHOUT_MOMENTUM }, scenario);
+  const from = startOf(panel, years);
+  const later = laterPanel(panel, from);
+  const reader = trendReader(panel);
+  const measureOf = (momentum) => {
+    const tilt = momentum && laterTilt(momentumTilt(panel, engineMomentum(momentum), reader), from);
+    return coreMetrics(simulate(later, sharesOf(combo), { ...options, tilt }).values, later.riskFree);
+  };
+  const settings = momentumGrid(combo.weights[ASSETS.indexOf("stock")]).filter(isPlainVote);
+  const groups = [
+    { kind: "stock", name: "다수결" },
+    { kind: "rank", name: "강한 자산으로" },
+  ].map(({ kind, name }) => ({
+    name,
+    main: measureOf({ ...WITHOUT_MOMENTUM, kind }),
+    dots: settings.filter((momentum) => momentum.kind === kind).map((momentum) => ({ momentum, metrics: measureOf(momentum) })),
+  }));
+  return { base: measureOf(null), groups: groups.filter(({ dots }) => dots.length > 0) };
 }
 
 const ALL_STOCK = [100, 0, 0, 0, 0];

@@ -131,9 +131,10 @@ function riskCard(tools, drawn, scenario) {
     const mixes = weightGrid();
     plot.replaceChildren(
       scatterPlot({
-        cloud: { x: results[risk.code], y: results.cagr },
+        clouds: [
+          { x: results[risk.code], y: results.cagr, nameAt: (index) => mixes[index].map((weight) => Math.round(weight * 100)).join("/") },
+        ],
         points: drawn.map(({ name, color, metrics }) => ({ name, color, x: metrics[risk.code], y: metrics.cagr })),
-        nameAt: (index) => mixes[index].map((weight) => Math.round(weight * 100)).join("/"),
         format: percent, formatTick: percentTick,
         xLabel: risk.label,
         yLabel: "연수익률",

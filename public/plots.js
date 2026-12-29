@@ -272,14 +272,17 @@ function barPath(left, zero, end) {
 const NEAR_POINT_PX = 18; // 이 안에 있으면 배경의 조합보다 내 조합을 먼저 가리킨다
 
 /**
- * 많은 조합의 구름 위에 내 조합을 표시한다.
- * @param {{cloud: {x: ArrayLike<number>, y: ArrayLike<number>}, points: {name: string, color: number, x: number, y: number}[],
- *          nameAt: (index: number) => string, format: Format, formatTick: Format, xLabel: string, yLabel: string, label: string}} options
+ * 작은 점이 모인 구름 위에 눈여겨볼 점을 크게 표시한다.
+ * @param {{clouds: {x: ArrayLike<number>, y: ArrayLike<number>, nameAt: (index: number) => string, color?: number}[],
+ *          points: {name: string, color: number, x: number, y: number}[], guide?: {x: number, y: number}, format: Format, formatTick: Format, xLabel: string, yLabel: string, label: string}} options
+ *        색이 없는 구름은 회색이다. guide 를 지나는 가로선과 세로선을 점선으로 긋는다.
  */
-export function scatterPlot({ cloud, points, nameAt, format, formatTick, xLabel, yLabel, label }) {
+export function scatterPlot({ clouds, points, guide, format, formatTick, xLabel, yLabel, label }) {
   const ticksFor = (key) => {
     let [low, high] = [Infinity, -Infinity];
-    for (const value of [...cloud[key], ...points.map((point) => point[key])]) [low, high] = [Math.min(low, value), Math.max(high, value)];
+    for (const values of [...clouds.map((cloud) => cloud[key]), points.map((point) => point[key])]) {
+      for (const value of values) [low, high] = [Math.min(low, value), Math.max(high, value)];
+    }
     return niceTicks(low, high);
   };
   const [xTicks, yTicks] = [ticksFor("x"), ticksFor("y")];
@@ -292,8 +295,19 @@ export function scatterPlot({ cloud, points, nameAt, format, formatTick, xLabel,
     label,
   });
   // 점이 만 개가 넘으므로 길이가 거의 없는 선을 모아 한 번에 그린다.
-  const dots = Array.from(cloud.x, (value, index) => `M${coordinate(x(value))},${coordinate(y(cloud.y[index]))}h0.01`);
-  svg.append(svgElement("path", { class: "plot__cloud", d: dots.join("") }));
+  for (const cloud of clouds) {
+    const dots = Array.from(cloud.x, (value, index) => `M${coordinate(x(value))},${coordinate(y(cloud.y[index]))}h0.01`);
+    const path = svgElement("path", { class: "plot__cloud", d: dots.join("") });
+    if (cloud.color !== undefined) {
+      path.classList.add("plot__cloud--colored");
+      path.style.stroke = seriesColor(cloud.color);
+    }
+    svg.append(path);
+  }
+  if (guide) {
+    svg.append(svgElement("line", { class: "plot__guide", x1: 0, x2: SIZE, y1: y(guide.y), y2: y(guide.y) }));
+    svg.append(svgElement("line", { class: "plot__guide", x1: x(guide.x), x2: x(guide.x), y1: 0, y2: SIZE }));
+  }
   for (const point of [...points].reverse()) {
     const dot = place(el("div", { class: "plot__dot" }), { left: x(point.x), top: y(point.y) });
     dot.style.background = seriesColor(point.color);
@@ -318,12 +332,15 @@ export function scatterPlot({ cloud, points, nameAt, format, formatTick, xLabel,
       Math.hypot((x(valueX) / SIZE) * bounds.width - (event.clientX - bounds.left), (y(valueY) / SIZE) * bounds.height - (event.clientY - bounds.top));
     const mine = points.find((point) => distance(point.x, point.y) <= NEAR_POINT_PX);
     if (mine) return show(mine);
-    let [nearest, best] = [0, Infinity];
-    for (let index = 0; index < cloud.x.length; index++) {
-      const candidate = distance(cloud.x[index], cloud.y[index]);
-      if (candidate < best) [nearest, best] = [index, candidate];
+    let [nearest, best] = [null, Infinity];
+    for (const cloud of clouds) {
+      for (let index = 0; index < cloud.x.length; index++) {
+        const candidate = distance(cloud.x[index], cloud.y[index]);
+        if (candidate < best) [nearest, best] = [{ cloud, index }, candidate];
+      }
     }
-    show({ name: nameAt(nearest), x: cloud.x[nearest], y: cloud.y[nearest] });
+    const { cloud, index } = nearest;
+    show({ name: cloud.nameAt(index), color: cloud.color, x: cloud.x[index], y: cloud.y[index] });
   };
   area.addEventListener("pointerdown", follow);
   area.addEventListener("pointermove", follow);

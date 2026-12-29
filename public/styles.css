@@ -1167,6 +1167,18 @@ progress {
   opacity: 0.35;
   vector-effect: non-scaling-stroke;
 }
+
+/* 색이 있는 구름은 점이 적으므로 크고 진하게 그린다. */
+.plot__cloud--colored {
+  opacity: 0.6;
+  stroke-width: 7px;
+}
+
+.plot__guide {
+  stroke: var(--text-muted);
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
 .plot__scroller {
   overflow-x: auto;
 }

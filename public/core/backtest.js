@@ -379,7 +379,7 @@ export const laterTilt = ({ stock, isGoldOut, strong, weak, amount }, from) =>
 /* ── 지표 ───────────────────────────────────────────────────── */
 
 /** 표와 순위에 쓰는 핵심 지표. 계산할 수 없는 값은 NaN 이다. */
-function coreMetrics(values, riskFree) {
+export function coreMetrics(values, riskFree) {
   const count = values.length - 1;
   let [excessSum, excessSquares, sum, squares, lossSquares] = [0, 0, 0, 0, 0];
   let [peak, peakAt, mdd, mddPeak, mddTrough] = [values[0], 0, 0, 0, 0];

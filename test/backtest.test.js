@@ -18,7 +18,7 @@ import {
   simulate,
   weightGrid,
 } from "../public/core/backtest.js";
-import { DEFAULT_COMBO, PRESETS, SCENARIOS, engineInput, engineMomentum, evaluate, evaluateRecent, momentumGrid, weightsText } from "../public/core/tactics.js";
+import { DEFAULT_COMBO, PRESETS, SCENARIOS, engineInput, engineMomentum, evaluate, evaluateRecent, momentumGrid, strategyDots, weightsText } from "../public/core/tactics.js";
 
 const DATA = JSON.parse(readFileSync(new URL("../public/data/tactics.json", import.meta.url), "utf8"));
 const RETURN_TOLERANCE = 0.0005; // 0.05%p
@@ -254,6 +254,24 @@ test("최근 몇 년의 성과는 그때 원래 비중으로 시작한 것으로
   const { metrics } = evaluate(DATA, combo, "krw");
   const whole = evaluateRecent(DATA, combo, "krw", null);
   assert.deepEqual([whole.cagr, whole.mdd, whole.rebalances], [metrics.cagr, metrics.mdd, metrics.rebalances]);
+});
+
+test("점도표의 값은 설정마다 따로 계산한 성과와 같다", () => {
+  for (const years of [null, 10]) {
+    const { base, groups } = strategyDots(DATA, DEFAULT_COMBO, "krw", years);
+    const resultOf = (momentum) => evaluateRecent(DATA, { ...DEFAULT_COMBO, momentum }, "krw", years);
+    const isSame = (metrics, momentum) => {
+      const { cagr, mdd, sharpe } = resultOf(momentum);
+      assert.deepEqual([metrics.cagr, metrics.mdd, metrics.sharpe], [cagr, mdd, sharpe]);
+    };
+    isSame(base, DEFAULT_COMBO.momentum);
+    assert.deepEqual(groups.map(({ name, dots }) => [name, dots.length]), [["다수결", 207], ["강한 자산으로", 45]]);
+    groups.forEach(({ main, dots }, index) => {
+      isSame(main, { ...DEFAULT_COMBO.momentum, kind: ["stock", "rank"][index] });
+      for (const { momentum, metrics } of [dots[0], dots.at(-1)]) isSame(metrics, momentum);
+    });
+  }
+  assert.deepEqual(strategyDots(DATA, { ...DEFAULT_COMBO, weights: [0, 50, 50, 0, 0] }, "krw", 10).groups, []);
 });
 
 test("한 해의 거래 한도를 다 쓰면 다음 해에 그때의 목표로 맞춘다", () => {
