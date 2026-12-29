@@ -4,8 +4,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { SCAN_METRICS, correlations, drawdowns, measure, momentumShifts, returnPanel, rollingReturns, scanMixes, simulate, weightGrid } from "../public/core/backtest.js";
-import { DEFAULT_COMBO, PRESETS, SCENARIOS, evaluate, weightsText } from "../public/core/tactics.js";
+import {
+  MOMENTUM_METRICS,
+  SCAN_METRICS,
+  correlations,
+  drawdowns,
+  measure,
+  momentumShifts,
+  returnPanel,
+  rollingReturns,
+  scanMixes,
+  scanMomentums,
+  simulate,
+  weightGrid,
+} from "../public/core/backtest.js";
+import { DEFAULT_COMBO, PRESETS, SCENARIOS, engineInput, engineMomentum, evaluate, momentumGrid, weightsText } from "../public/core/tactics.js";
 
 const DATA = JSON.parse(readFileSync(new URL("../public/data/tactics.json", import.meta.url), "utf8"));
 const RETURN_TOLERANCE = 0.0005; // 0.05%p
@@ -15,7 +28,8 @@ const BAND = { kind: "band", below: 0.2, above: 0.2, check: "monthly" };
 function assertNear(actual, expected, tolerance, name) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: ${actual} 은 ${expected} 이어야 한다`);
 }
-const measured = (combo, scenario) => evaluate(DATA, { ...DEFAULT_COMBO, ...combo }, scenario).metrics;
+/** 참고 구현의 기대값은 매매 비용이 없을 때의 결과다. */
+const measured = (combo, scenario) => evaluate(DATA, { ...DEFAULT_COMBO, ...combo, cost: 0 }, scenario).metrics;
 
 /** 월별 수익률을 직접 적은 작은 기간. */
 function tiny(returns, firstMonth = 1) {
@@ -118,7 +132,7 @@ test("아래로 벗어난 범위와 위로 벗어난 범위를 따로 본다", (
   assert.equal(count([0.2, 0.8], -0.5, { below: 0.44, above: 0.12 }), 1);
 });
 
-const MOMENTUM = { lookback: 2, every: 1, basis: "custom", high: 0.1, low: 0, move: "fixed", up: 0.2, down: 0.3, slope: 1 };
+const MOMENTUM = { lookback: 2, every: 1, basis: "custom", high: 0.1, low: 0, move: "fixed", up: 0.2, down: 0.3, slope: 1, buffer: 0, step: 0 };
 const rounded = (values) => Array.from(values, (value) => Number(value.toFixed(6)));
 
 test("추세 전략은 그달까지의 수익률로 비중을 옮기고, 기간이 모자라면 옮기지 않는다", () => {
@@ -136,6 +150,38 @@ test("추세 전략은 그달까지의 수익률로 비중을 옮기고, 기간�
 test("기준과 정확히 같은 수익률은 두 기준이 다를 때만 그쪽으로 본다", () => {
   const shift = (value, changes) => momentumShifts(tiny([[value, 0]]), { ...MOMENTUM, lookback: 1, ...changes })[0];
   assert.deepEqual([shift(0, {}), shift(0, { high: 0 }), shift(0.01, { high: 0 })], [-0.3, 0, 0.2]);
+});
+
+test("추세가 바뀌었다고 볼 차이를 두면 기준 근처에서 사고팔기를 되풀이하지 않는다", () => {
+  const panel = tiny([0.03, -0.01, 0.06, -0.04, -0.05, 0.04, 0.05].map((value) => [value, 0]));
+  const shifts = (changes) => rounded(momentumShifts(panel, { ...MOMENTUM, lookback: 1, high: 0, ...changes }));
+  assert.deepEqual(shifts({}), [0.2, -0.3, 0.2, -0.3, -0.3, 0.2, 0.2]);
+  assert.deepEqual(shifts({ buffer: 0.05 }), [0, 0, 0.2, 0.2, -0.3, -0.3, 0.2]); // 5%p 를 넘을 때까지 앞의 추세를 유지한다
+  // 두 기준이 다르면 오르던 추세가 끝났을 때 원래 비중으로 돌아간다.
+  assert.deepEqual(rounded(momentumShifts(tiny([[0.2, 0], [0.06, 0], [0.04, 0], [-0.06, 0]]), { ...MOMENTUM, lookback: 1, buffer: 0.05 })), [0.2, 0.2, 0, -0.3]);
+});
+
+test("비례 방식은 최소 폭 이상 달라질 때만 목표를 바꾼다", () => {
+  const panel = tiny([0.04, 0.06, 0.1, 0.12, 0, 0.3].map((value) => [value, 0]));
+  const momentum = { ...MOMENTUM, lookback: 1, high: 0, move: "proportional", step: 0.05 };
+  assert.deepEqual(rounded(momentumShifts(panel, momentum)), [0, 0.06, 0.06, 0.12, 0, 0.2]);
+});
+
+test("추세 설정을 한꺼번에 계산해도 하나씩 계산한 값과 같고, 앞뒤 절반의 샤프지수를 구한다", () => {
+  const { panel, options } = engineInput(DATA, DEFAULT_COMBO, "krw");
+  const grid = momentumGrid(60);
+  const chosen = [0, 1, 20000, grid.length - 1].map((index) => grid[index]);
+  const results = Object.fromEntries(MOMENTUM_METRICS.map((key) => [key, new Float64Array(chosen.length)]));
+  const settings = chosen.map((momentum) => (momentum.kind === "off" ? null : engineMomentum(momentum)));
+  scanMomentums(panel, [0.6, 0.1, 0.2, 0.1, 0], settings, options, results, 0, chosen.length);
+  chosen.forEach((momentum, index) => {
+    const { metrics, values } = evaluate(DATA, { ...DEFAULT_COMBO, momentum }, "krw");
+    for (const key of SCAN_METRICS) assert.equal(results[key][index], metrics[key]);
+    assertNear(results.trades[index] * metrics.yearsPerRebalance, 1, 1e-9, "한 해 거래");
+    const half = Math.floor(panel.months.length / 2);
+    const later = measure({ values: values.slice(half), rebalances: 0 }, { riskFree: panel.riskFree.slice(half), months: panel.months.slice(half) });
+    assert.equal(results.secondSharpe[index], later.sharpe);
+  });
 });
 
 test("추세로 목표가 바뀐 달에 새 목표로 맞추고, 나머지 자산은 원래 비중대로 나눈다", () => {

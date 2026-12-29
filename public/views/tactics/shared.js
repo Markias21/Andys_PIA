@@ -1,6 +1,7 @@
 /** 전술 화면들이 함께 쓰는 조각. */
 
 import { seriesColor } from "../../chart.js";
+import { compare, isDecimal } from "../../core/decimal.js";
 import { SCENARIOS } from "../../core/tactics.js";
 import { el, help } from "../../ui.js";
 
@@ -17,6 +18,9 @@ export function rate(value, digits = 2) {
 export function ratio(value) {
   return Number.isNaN(value) ? NOT_AVAILABLE : fixed(value, 2);
 }
+
+/** 조건 입력칸의 값이 0에서 100 사이의 숫자인지 확인한다. */
+export const isPercent = (value) => isDecimal(String(value)) && compare(String(value), "0") >= 0 && compare(String(value), "100") <= 0;
 
 /* ── 고르기 ─────────────────────────────────────────────────── */
 

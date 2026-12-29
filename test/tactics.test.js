@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, isSameCombo, momentumsToCompare, parseCombo, rulesToCompare } from "../public/core/tactics.js";
+import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, findMomentums, isSameCombo, momentumGrid, momentumName, momentumsToCompare, parseCombo, rulesToCompare } from "../public/core/tactics.js";
 import { logTicks, niceTicks } from "../public/plots.js";
 
 const withChanges = (changes) => parseCombo({ ...DEFAULT_COMBO, ...changes });
@@ -30,8 +30,8 @@ test("잘못된 조합은 이유를 알려준다", () => {
 
 test("조합의 이름에는 기본값과 다른 설정만 붙는다", () => {
   assert.equal(comboName(DEFAULT_COMBO), "60/10/20/10/0");
-  const changed = { ...DEFAULT_COMBO, stock: "ndx", rule: { kind: "band", below: 15, above: 15, check: "december" }, cost: 0.1 };
-  assert.equal(comboName(changed), "60/10/20/10/0 · 나스닥100 · ±15% 12월 확인 · 비용 0.1%");
+  const changed = { ...DEFAULT_COMBO, stock: "ndx", rule: { kind: "band", below: 15, above: 15, check: "december" }, cost: 0 };
+  assert.equal(comboName(changed), "60/10/20/10/0 · 나스닥100 · ±15% 12월 확인 · 비용 0%");
   assert.equal(comboName({ ...DEFAULT_COMBO, rule: { ...DEFAULT_COMBO.rule, below: 10, above: 30 } }), "60/10/20/10/0 · -10%/+30% 매월 확인");
   assert.equal(exposureName({ hedged: 50, usd: 50 }), "환노출 50% + 환헤지 50%");
 });
@@ -66,11 +66,14 @@ test("추세 전략은 쓰는 값만 확인하고, 예전에 저장한 조합에
   const { combo } = withMomentum({ lookback: "12", every: "3", basis: "custom", high: "5", low: "-5", up: "0" });
   assert.deepEqual([combo.momentum.lookback, combo.momentum.every, combo.momentum.low, combo.momentum.up], [12, 3, -5, 0]);
 
-  assert.match(withMomentum({ lookback: "7" }).problem, /골라/);
+  assert.match(withMomentum({ lookback: "13" }).problem, /골라/);
   assert.match(withMomentum({ basis: "custom", high: "0", low: "5" }).problem, /클 수 없습니다/);
   assert.match(withMomentum({ basis: "custom", high: "" }).problem, /기준 수익률/);
   assert.match(withMomentum({ down: "101" }).problem, /폭/);
   assert.match(withMomentum({ move: "proportional", slope: "0" }).problem, /1%p/);
+  assert.match(withMomentum({ buffer: "x" }).problem, /바뀌었다고/);
+  assert.match(withMomentum({ move: "proportional", step: "-1" }).problem, /최소 폭/);
+  assert.equal(withMomentum({ move: "proportional", buffer: "x" }).problem, null);
 });
 
 test("추세 전략의 이름은 결과를 바꾸는 설정을 모두 구분한다", () => {
@@ -78,7 +81,35 @@ test("추세 전략의 이름은 결과를 바꾸는 설정을 모두 구분한�
   const changes = { every: "3", basis: "custom", move: "proportional", slope: "0.5", up: "30" };
   assert.equal(comboName(withMomentum(changes).combo), "60/10/20/10/0 · 추세 6개월 3개월마다 기준 10%/0% 비례 0.5배 +30/-20%p");
   assert.ok(!isSameCombo(withMomentum({}).combo, DEFAULT_COMBO));
-  assert.deepEqual(momentumsToCompare(FOLLOWING).map(({ kind, lookback }) => [kind, lookback]).slice(0, 3), [["off", 6], ["stock", 1], ["stock", 3]]);
+  assert.deepEqual(momentumsToCompare(FOLLOWING).map(({ kind, lookback }) => [kind, lookback]).slice(0, 3), [["off", 6], ["stock", 1], ["stock", 2]]);
+});
+
+test("추세 전략의 모든 설정은 입력 검증을 통과하고 이름이 서로 다르다", () => {
+  const grid = momentumGrid(60);
+  assert.equal(grid.length, 1 + 12 * 3 * 9 * (15 * 7 + 8 * 4)); // 기간, 주기, 방식, 폭과 기준(한쪽 폭이 0 이면 기준이 넷뿐이다)
+  assert.equal(new Set(grid.map(momentumName)).size, grid.length);
+  for (const momentum of grid) assert.deepEqual(withChanges({ momentum }).combo?.momentum, momentum);
+  assert.equal(momentumGrid(0).length, 1);
+  const high = momentumGrid(85).slice(1); // 100% 까지 15%p 만 늘릴 수 있다
+  assert.deepEqual([...new Set(high.map(({ up }) => up))].sort((a, b) => a - b), [0, 10, 15]);
+});
+
+test("추세 전략은 거래 횟수와 앞뒤 기간의 조건으로 거르고, 쓰지 않는 것은 순위에 넣지 않는다", () => {
+  const settings = [6, 1, 6, 12, 6].map((lookback) => ({ lookback }));
+  const result = {
+    sharpe: [0.7, 0.9, 0.8, 0.75, 0.95],
+    mdd: [-0.2, -0.2, -0.25, -0.1, -0.2],
+    trades: [1, 3, 2, 1.5, 1],
+    firstSharpe: [0.5, 0.6, 0.6, 0.6, 1.2],
+    secondSharpe: [0.8, 0.9, 0.9, 0.9, 0.7],
+  };
+  const conditions = { lookbacks: [1, 12], maxLoss: 25, maxTrades: 3, isSteady: false, sort: "sharpe" };
+  const found = (changes, results = [result]) => findMomentums(settings, { ...conditions, ...changes }, result, results);
+  assert.deepEqual(found({}), [4, 1, 2, 3]);
+  assert.deepEqual(found({ isSteady: true }), [1, 2, 3]); // 4 번은 앞 절반에서만 좋았다
+  assert.deepEqual(found({ maxTrades: 2, sort: "trades" }), [4, 3, 2]);
+  assert.deepEqual(found({ lookbacks: [6, 6], maxLoss: 20 }), [4]);
+  assert.deepEqual(found({}, [result, { ...result, trades: [1, 9, 2, 1.5, 9] }]), [2, 3]);
 });
 
 test("조건에 맞는 조합을 좋은 순서로 찾고, 여러 기준을 모두 만족하는 것만 남길 수 있다", () => {

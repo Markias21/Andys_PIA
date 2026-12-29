@@ -40,7 +40,9 @@ export function momentumFields({ momentum }, onChange) {
       pair(select("lookback", "수익률을 보는 기간", LOOKBACKS), select("every", "추세 확인 주기", MOMENTUM_CHECKS)),
       pair(select("basis", "비교할 기준", MOMENTUM_BASES), select("move", "비중을 옮기는 방식", MOMENTUM_MOVES)),
       ...(momentum.basis === "custom" ? [pair(number("high", "이상이면 늘림 (%)"), number("low", "이하면 줄임 (%)"))] : []),
-      ...(isProportional ? [number("slope", "기준과 1%p 차이마다 옮기는 폭 (%p)")] : []),
+      ...(isProportional
+        ? [pair(number("slope", "1%p마다 옮기는 폭 (%p)"), number("step", "한 번에 옮길 최소 폭 (%p)", { term: "거래 줄이기" }))]
+        : [number("buffer", "추세가 바뀌었다고 볼 차이 (%p)", { term: "거래 줄이기" })]),
       pair(number("up", `${limit}늘리는 폭 (%p)`), number("down", `${limit}줄이는 폭 (%p)`)),
       el("p", { class: "hint", text: "주식을 뺀 나머지 자산은 원래 비중에 비례해 줄이거나 늘립니다." }),
     );

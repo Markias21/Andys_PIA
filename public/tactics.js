@@ -1,7 +1,7 @@
 /** 전술 메뉴의 데이터 읽기, 조합 저장, 전체 조합 계산. 조합은 이 기기에만 저장한다. */
 
 import { ApiError } from "./core/errors.js";
-import { DEFAULT_COMBO, SCENARIOS, comboKey, engineInput, isSameCombo, parseCombo } from "./core/tactics.js";
+import { DEFAULT_COMBO, SCENARIOS, WITHOUT_MOMENTUM, comboKey, engineInput, isSameCombo, parseCombo } from "./core/tactics.js";
 
 const DATA_URL = "./data/tactics.json";
 const STORAGE_KEY = "pia-tactics";
@@ -118,13 +118,25 @@ const waiting = new Map();
  * @param {(progress: number) => void} onProgress 0 에서 1 사이
  * @returns {Promise<Record<string, Float64Array>>} 지표별 배열. weightGrid() 와 같은 순서다.
  */
-export async function scanAll(combo, scenario, onProgress) {
+export const scanAll = (combo, scenario, onProgress) =>
+  scanOnce(`mixes ${scenario} ${comboKey({ ...combo, weights: [] })}`, (data) => engineInput(data, combo, scenario), onProgress);
+
+/** 추세 전략을 뺀 설정(비중 포함)으로 momentumGrid() 의 모든 설정을 계산한다. 결과는 momentumGrid() 와 같은 순서다. */
+export function scanAllMomentums(combo, scenario, onProgress) {
+  const base = { ...combo, momentum: WITHOUT_MOMENTUM };
+  return scanOnce(
+    `momentums ${scenario} ${comboKey(base)}`,
+    (data) => ({ ...engineInput(data, base, scenario), weights: combo.weights }),
+    onProgress,
+  );
+}
+
+async function scanOnce(key, inputOf, onProgress) {
   const data = await loadTactics();
-  const key = `${scenario} ${comboKey({ ...combo, weights: [] })}`;
   if (!scans.has(key)) {
     if (scans.size >= MAX_CACHED_SCANS) scans.delete(scans.keys().next().value);
     const scan = { listeners: new Set(), result: null };
-    scan.result = requestScan(engineInput(data, combo, scenario), (progress) => scan.listeners.forEach((listener) => listener(progress)));
+    scan.result = requestScan(inputOf(data), (progress) => scan.listeners.forEach((listener) => listener(progress)));
     scan.result.catch(() => scans.delete(key));
     scans.set(key, scan);
   }

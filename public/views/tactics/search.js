@@ -1,10 +1,10 @@
-/** 전술 › 탐색: 5% 단위의 모든 조합에서 조건에 맞는 것을 순위대로 보여준다. */
+/** 전술 › 탐색: 5% 단위의 모든 비중이나 추세 전략의 모든 설정에서 조건에 맞는 것을 순위대로 보여준다. */
 
 import { ASSETS, weightGrid } from "../../core/backtest.js";
-import { compare, isDecimal } from "../../core/decimal.js";
 import { ASSET_LABELS, SCENARIOS, SORTS, comboName, findMixes } from "../../core/tactics.js";
 import { card, el, field, messageOf, numberInput, selectInput } from "../../ui.js";
-import { dataTable, openInCalculator, rate, ratio, scanBox, scenarioPicker } from "./shared.js";
+import { momentumSearch } from "./momentumSearch.js";
+import { dataTable, isPercent, openInCalculator, rate, ratio, scanBox, scenarioPicker, segmented } from "./shared.js";
 
 const PAGE = 20;
 const ALL = [0, 100];
@@ -19,7 +19,26 @@ const conditions = {
   isEveryScenario: false,
 };
 
+const TARGETS = [
+  { code: "weights", label: "비중", search: weightSearch },
+  { code: "momentum", label: "추세 전략", search: momentumSearch },
+];
+let target = TARGETS[0].code;
+
 export function searchScreen(data, tools) {
+  const body = el("div", { class: "stack" });
+  const render = () => body.replaceChildren(...TARGETS.find(({ code }) => code === target).search(tools));
+  render();
+  return [
+    segmented(TARGETS, target, "찾을 것", (code) => {
+      target = code;
+      render();
+    }),
+    body,
+  ];
+}
+
+function weightSearch(tools) {
   const combo = tools.currentCombo();
   const mixes = weightGrid();
   const problem = el("p", { class: "form-error", role: "alert" });
@@ -107,8 +126,6 @@ export function searchScreen(data, tools) {
     ),
   ];
 }
-
-const isPercent = (value) => isDecimal(String(value)) && compare(String(value), "0") >= 0 && compare(String(value), "100") <= 0;
 
 function conditionFields(onChange) {
   const rangeField = (asset) => {

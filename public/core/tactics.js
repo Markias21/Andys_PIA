@@ -46,7 +46,7 @@ export const MOMENTUM_KINDS = [
   { code: "off", label: "쓰지 않음" },
   { code: "stock", label: "주식의 추세를 따름" },
 ];
-export const LOOKBACKS = [1, 3, 6, 9, 12].map((months) => ({ code: String(months), label: `최근 ${months}개월` }));
+export const LOOKBACKS = Array.from({ length: 12 }, (_, index) => ({ code: String(index + 1), label: `최근 ${index + 1}개월` }));
 export const MOMENTUM_CHECKS = [
   { code: "1", label: "매월" },
   { code: "3", label: "3개월마다" },
@@ -65,7 +65,7 @@ export const MOMENTUM_MOVES = [
  * @typedef {{weights: number[], stock: string, exposure: Record<string, Record<string, number>>,
  *            rule: {kind: string, below: number, above: number, check: string}, cost: number,
  *            momentum: {kind: string, lookback: number, every: number, basis: string, high: number, low: number,
- *                       move: string, up: number, down: number, slope: number}}} Combo
+ *                       move: string, up: number, down: number, slope: number, buffer: number, step: number}}} Combo
  *          모두 % 단위이고, weights 는 ASSETS 순서다. rule 의 below, above, check 는 kind 가 band 일 때만 쓴다.
  *          momentum 의 뜻은 backtest.js 의 Momentum 과 같다. kind 가 off 면 나머지는 쓰지 않는다.
  */
@@ -74,9 +74,24 @@ const DEFAULTS = {
   stock: "sp",
   exposure: { stock: { usd: 50, hedged: 50 }, gold: { usd: 100 }, bond10: { krw: 100 }, bond2: { krw: 100 }, cash: { krw: 100 } },
   rule: { kind: "band", below: 20, above: 20, check: "monthly" },
-  cost: 0,
-  momentum: { kind: "off", lookback: 6, every: 1, basis: "cash", high: 10, low: 0, move: "fixed", up: 20, down: 20, slope: 1 },
+  cost: 0.1,
+  momentum: {
+    kind: "off",
+    lookback: 6,
+    every: 1,
+    basis: "cash",
+    high: 10,
+    low: 0,
+    move: "fixed",
+    up: 20,
+    down: 20,
+    slope: 1,
+    buffer: 5,
+    step: 10,
+  },
 };
+
+export const WITHOUT_MOMENTUM = DEFAULTS.momentum;
 
 /** 첫 번째가 기본 포트폴리오다. */
 export const PRESETS = [
@@ -98,7 +113,7 @@ export function comboName({ weights, stock, exposure, rule, cost, momentum }) {
   if (ruleName(rule) !== ruleName(DEFAULTS.rule)) parts.push(ruleName(rule));
   if (ASSETS.some((asset) => exposureName(exposure[asset]) !== exposureName(DEFAULTS.exposure[asset]))) parts.push("환 노출 변경");
   if (momentum.kind !== "off") parts.push(momentumName(momentum));
-  if (cost > 0) parts.push(`비용 ${cost}%`);
+  if (cost !== DEFAULTS.cost) parts.push(`비용 ${cost}%`);
   return parts.join(" · ");
 }
 
@@ -111,15 +126,25 @@ export function ruleParts({ kind, below, above, check }) {
 }
 
 /** 추세 전략의 이름. 결과를 바꾸는 설정 중에서 기본값과 다른 것만 덧붙인다. 예: "추세 6개월 +30/-10%p" */
-export function momentumName({ kind, lookback, every, basis, high, low, move, up, down, slope }) {
+export function momentumName({ kind, lookback, every, basis, high, low, move, up, down, slope, buffer, step }) {
   if (kind === "off") return "추세 전략 안 씀";
   const base = DEFAULTS.momentum;
   const parts = [`추세 ${lookback}개월`];
   if (every !== base.every) parts.push(`${every}개월마다`);
   if (basis === "custom") parts.push(`기준 ${high}%/${low}%`);
+  if (move === "fixed" && buffer !== base.buffer) parts.push(`완충 ${buffer}%p`);
   if (move === "proportional") parts.push(`비례 ${slope}배`);
+  if (move === "proportional" && step !== base.step) parts.push(`최소 ${step}%p`);
   if (up !== base.up || down !== base.down) parts.push(`+${up}/-${down}%p`);
   return parts.join(" ");
+}
+
+/** 설정을 빠짐없이 적은 이름. 탐색 결과를 두 줄로 보여줄 때 쓴다. */
+export function momentumParts({ lookback, every, basis, high, low, move, up, down, slope, buffer, step }) {
+  const check = MOMENTUM_CHECKS.find(({ code }) => code === String(every)).label;
+  const target = basis === "cash" ? "현금 대비" : `${high}% 이상, ${low}% 이하`;
+  const way = move === "fixed" ? `완충 ${buffer}%p` : `비례 ${slope}배, 최소 ${step}%p`;
+  return [`${lookback}개월, ${check}`, `${target} · ${way} · +${up}/-${down}%p`];
 }
 
 /** 예: "환노출 50% + 환헤지 50%" */
@@ -209,13 +234,15 @@ function parseMomentum(input) {
   }
 
   const textOf = (key) => String(input[key] ?? "").trim();
-  const [high, low, up, down, slope] = ["high", "low", "up", "down", "slope"].map(textOf);
+  const [high, low, up, down, slope, buffer, step] = ["high", "low", "up", "down", "slope", "buffer", "step"].map(textOf);
   const isCustom = input.basis === "custom";
   const isProportional = input.move === "proportional";
   if (isCustom && (!isReturn(high) || !isReturn(low))) return fail(`추세의 기준 수익률은 -${FULL}에서 ${MAX_RETURN} 사이의 숫자로 넣어 주세요.`);
   if (isCustom && compare(low, high) > 0) return fail("비중을 줄이는 기준은 늘리는 기준보다 클 수 없습니다.");
   if (!isPercent(up) || !isPercent(down)) return fail("추세에 따라 옮기는 폭은 0에서 100 사이의 숫자로 넣어 주세요.");
   if (isProportional && !isBand(slope, MAX_SLOPE)) return fail(`수익률 1%p마다 옮기는 폭은 0보다 크고 ${MAX_SLOPE} 이하인 숫자로 넣어 주세요.`);
+  if (!isProportional && !isPercent(buffer)) return fail("추세가 바뀌었다고 보는 차이는 0에서 100 사이의 숫자로 넣어 주세요.");
+  if (isProportional && !isPercent(step)) return fail("한 번에 옮기는 최소 폭은 0에서 100 사이의 숫자로 넣어 주세요.");
   return {
     momentum: {
       kind: input.kind,
@@ -228,6 +255,8 @@ function parseMomentum(input) {
       up: Number(up),
       down: Number(down),
       slope: isProportional ? Number(slope) : base.slope,
+      buffer: isProportional ? base.buffer : Number(buffer),
+      step: isProportional ? Number(step) : base.step,
     },
     problem: null,
   };
@@ -241,16 +270,23 @@ const PERCENT = 100;
 export function engineInput(data, { stock, exposure, rule, cost, momentum }, scenario) {
   const shares = (asset) => Object.fromEntries(Object.entries(exposure[asset]).map(([kind, share]) => [kind, share / PERCENT]));
   const panel = returnPanel(data, { scenario, stock, exposure: Object.fromEntries(ASSETS.map((asset) => [asset, shares(asset)])) });
-  const share = (keys) => Object.fromEntries(keys.map((key) => [key, momentum[key] / PERCENT]));
   return {
     panel,
     options: {
       rule: { ...rule, below: rule.below / PERCENT, above: rule.above / PERCENT },
       cost: cost / PERCENT,
-      shifts: momentum.kind === "off" ? null : momentumShifts(panel, { ...momentum, ...share(["high", "low", "up", "down"]) }),
+      shifts: momentum.kind === "off" ? null : momentumShifts(panel, engineMomentum(momentum)),
     },
   };
 }
+
+const MOMENTUM_PERCENTS = ["high", "low", "up", "down", "buffer", "step"];
+
+/** 추세 전략의 % 단위 값을 엔진이 쓰는 소수로 바꾼다. slope 는 비율이라 그대로 둔다. */
+export const engineMomentum = (momentum) => ({
+  ...momentum,
+  ...Object.fromEntries(MOMENTUM_PERCENTS.map((key) => [key, momentum[key] / PERCENT])),
+});
 
 /** 한 조합을 한 기준으로 계산한다. onMonth 는 simulate 와 같다. */
 export function evaluate(data, combo, scenario, onMonth) {
@@ -272,7 +308,7 @@ export function rulesToCompare({ below, above }) {
 
 /** 추세 전략을 쓰지 않을 때와 기간별로 쓸 때. 기간을 뺀 설정은 지금 조합을 따른다. */
 export const momentumsToCompare = (momentum) => [
-  DEFAULTS.momentum,
+  WITHOUT_MOMENTUM,
   ...LOOKBACKS.map(({ code }) => ({ ...momentum, kind: "stock", lookback: Number(code) })),
 ];
 
@@ -312,4 +348,79 @@ export function findMixes(mixes, { ranges, maxLoss, sort }, ranking, results) {
         results.every(({ mdd }) => mdd[index] * PERCENT >= -maxLoss),
     )
     .sort((a, b) => score(b) - score(a) || a - b);
+}
+
+/* ── 추세 전략 탐색 ─────────────────────────────────────────── */
+
+const GRID = {
+  bases: [
+    { basis: "cash" },
+    ...[[0, 0], [5, 0], [10, 0], [5, -5], [10, -10], [0, -10]].map(([high, low]) => ({ basis: "custom", high, low })),
+  ],
+  moves: [
+    ...[0, 2, 5].map((buffer) => ({ move: "fixed", buffer })),
+    ...[0.5, 1, 2].flatMap((slope) => [5, 10].map((step) => ({ move: "proportional", slope, step }))),
+  ],
+  ups: [0, 10, 20, 30],
+  downs: [0, 10, 20, 30, 40, 60],
+};
+
+/** 늘리는 폭이 0 이면 '이상' 기준이, 줄이는 폭이 0 이면 '이하' 기준이 결과를 바꾸지 않으므로 같은 결과가 되는 설정은 하나만 남긴다. */
+function isDistinct(basis, { up, down }) {
+  if (up === 0 && down === 0) return false;
+  if (basis.basis === "cash" || (up > 0 && down > 0)) return true;
+  const used = up > 0 ? "high" : "low";
+  return GRID.bases.find((item) => item[used] === basis[used]) === basis;
+}
+
+/**
+ * 한 비중에서 견주어 볼 추세 전략의 모든 설정. 첫 번째는 추세 전략을 쓰지 않는 것이고, 순서는 언제나 같다.
+ * 비중은 0% 와 100% 를 넘을 수 없으므로 그보다 큰 폭은 닿을 수 있는 가장 큰 폭 하나로 합친다.
+ * @param {number} stock 주식의 원래 비중(%). 0 이면 옮길 것이 없어 첫 번째만 돌려준다.
+ */
+export function momentumGrid(stock) {
+  const upTo = (amounts, limit) => [...new Set(amounts.map((amount) => Math.min(amount, limit)))];
+  const amounts = upTo(GRID.ups, PERCENT - stock).flatMap((up) => upTo(GRID.downs, stock).map((down) => ({ up, down })));
+  const settings = [WITHOUT_MOMENTUM];
+  if (stock === 0) return settings;
+  for (const { code } of LOOKBACKS) {
+    for (const { code: every } of MOMENTUM_CHECKS) {
+      for (const basis of GRID.bases) {
+        for (const move of GRID.moves) {
+          for (const amount of amounts) {
+            if (!isDistinct(basis, amount)) continue;
+            // 최소 폭보다 적게 옮기도록 정하면 한 번도 움직이지 않는다.
+            if (move.move === "proportional" && Math.max(amount.up, amount.down) < move.step) continue;
+            settings.push({ ...DEFAULTS.momentum, kind: "stock", lookback: Number(code), every: Number(every), ...basis, ...move, ...amount });
+          }
+        }
+      }
+    }
+  }
+  return settings;
+}
+
+export const MOMENTUM_SORTS = [...SORTS, { code: "trades", label: "거래가 적은 순" }];
+
+/**
+ * 조건에 맞는 추세 전략의 번호를 좋은 순서로 돌려준다. 0 번(쓰지 않음)은 비교 대상이므로 넣지 않는다.
+ * @param {object[]} settings momentumGrid() 의 결과
+ * @param {{lookbacks: [number, number], maxLoss: number, maxTrades: number, isSteady: boolean, sort: string}} conditions
+ *        maxTrades 는 한 해의 거래 횟수. isSteady 면 앞뒤 절반의 기간 모두에서 0 번보다 샤프지수가 높아야 한다.
+ * @param {object} ranking 순위를 매길 기준의 계산 결과
+ * @param {object[]} results 조건을 만족해야 하는 기준들의 계산 결과
+ */
+export function findMomentums(settings, { lookbacks: [from, to], maxLoss, maxTrades, isSteady, sort }, ranking, results) {
+  const isMatch = ({ mdd, trades, firstSharpe, secondSharpe }, index) =>
+    mdd[index] * PERCENT >= -maxLoss &&
+    trades[index] <= maxTrades &&
+    (!isSteady || (firstSharpe[index] > firstSharpe[0] && secondSharpe[index] > secondSharpe[0]));
+  const score = (index) => (sort === "trades" ? -ranking.trades[index] : ranking[sort][index]);
+  return settings
+    .map((_, index) => index)
+    .filter((index) => {
+      const { lookback } = settings[index];
+      return index > 0 && lookback >= from && lookback <= to && results.every((result) => isMatch(result, index));
+    })
+    .sort((a, b) => score(b) - score(a) || ranking.sharpe[b] - ranking.sharpe[a] || a - b);
 }
