@@ -1,6 +1,6 @@
 /** 전술 › 규칙: 같은 비중에 여러 리밸런싱 규칙과 추세 전략을 적용한 결과. */
 
-import { CHECKS, SORTS, bandGrid, comboName, evaluate, momentumName, momentumsToCompare, ruleName, ruleParts, rulesToCompare } from "../../core/tactics.js";
+import { CHECKS, SORTS, bandGrid, comboName, evaluate, momentumName, momentumParts, momentumsToCompare, ruleName, ruleParts, rulesToCompare } from "../../core/tactics.js";
 import { card, el, help } from "../../ui.js";
 import { dataTable, rate, ratio, scenarioPicker, segmented, small } from "./shared.js";
 
@@ -117,7 +117,7 @@ function momentumCard(data, tools, combo) {
       momentumsToCompare(combo.momentum).map((momentum) => {
         const { metrics } = evaluate(data, { ...combo, momentum }, tools.currentScenario());
         const isCurrent = momentumName(momentum) === momentumName(combo.momentum);
-        return { isCurrent, cells: [[momentum.kind === "off" ? "쓰지 않음" : `최근 ${momentum.lookback}개월`, isCurrent && small("지금 전략")], ...resultCells(metrics)] };
+        return { isCurrent, cells: [[momentum.kind === "off" ? "쓰지 않음" : momentumParts(momentum)[0], isCurrent && small("지금 전략")], ...resultCells(metrics)] };
       }),
       "추세 전략 비교",
     ),

@@ -12,6 +12,7 @@ import {
   RULE_KINDS,
   SCENARIOS,
   STOCK_INDEXES,
+  TRADE_LIMITS,
   comboName,
   evaluate,
   parseCombo,
@@ -222,6 +223,16 @@ function ruleFields(draft, onChange) {
       { term: "리밸런싱" },
     ),
     bandBox,
+    field(
+      "한 해 최대 거래",
+      selectInput(TRADE_LIMITS, String(draft.maxTrades), {
+        onchange: (event) => {
+          draft.maxTrades = event.target.value;
+          onChange();
+        },
+      }),
+      { hint: "추세 전략의 거래도 함께 셉니다. 한도를 다 쓰면 다음 해 1월에 다시 확인합니다." },
+    ),
     field(
       "매매 비용 (%)",
       numberInput({

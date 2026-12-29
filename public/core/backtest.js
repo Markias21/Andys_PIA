@@ -10,6 +10,8 @@
 /** 비중 배열의 순서. 데이터와 저장한 조합이 모두 이 순서를 따른다. */
 export const ASSETS = ["stock", "gold", "bond10", "bond2", "cash"];
 const STOCK = ASSETS.indexOf("stock");
+const GOLD = ASSETS.indexOf("gold");
+const BONDS = [ASSETS.indexOf("bond10"), ASSETS.indexOf("bond2")];
 const CASH = ASSETS.indexOf("cash");
 
 const DOLLAR_SERIES = { gold: "gold", bond10: "ust10", bond2: "ust2", cash: "cash" };
@@ -21,6 +23,7 @@ const GOLD_BULL_MARKETS = [
 ];
 
 const MONTHS_PER_YEAR = 12;
+const JANUARY = "01";
 const DECEMBER = "12";
 const BAND_TOLERANCE = 1e-12; // 정확히 기준만큼 벗어난 것을 계산 오차로 놓치지 않는다
 const WEIGHT_TOLERANCE = 1e-12; // 목표 비중의 차이가 이보다 작으면 같은 것으로 본다
@@ -64,16 +67,25 @@ export function returnPanel(data, { scenario, stock, exposure }) {
 /* ── 추세 전략 ──────────────────────────────────────────────── */
 
 /**
- * @typedef {{lookback: number, every: number, basis: "cash" | "custom", high: number, low: number,
- *            move: "fixed" | "proportional", up: number, down: number, slope: number, buffer: number, step: number}} Momentum
- *          lookback 개월의 주식 수익률을 every 개월마다 확인한다. high 와 low 는 basis 가 custom 일 때의 기준이다.
+ * @typedef {{signal: "return" | "vote" | "confirm" | "average", lookback: number, every: number,
+ *            basis: "cash" | "custom", high: number, low: number, move: "fixed" | "proportional",
+ *            up: number, down: number, slope: number, buffer: number, step: number, withGold: boolean}} Momentum
+ *          signal 은 추세를 보는 방법이다. return 은 lookback 개월의 수익률, vote 는 여러 기간의 다수결,
+ *          confirm 은 lookback 개월과 긴 기간이 일치하는지, average 는 lookback 개월의 평균 가격과 비교한다.
+ *          every 개월마다 확인한다. basis 와 high, low, 그리고 move 의 proportional 은 return 에만 쓴다.
  *          up 과 down 은 비중을 늘리고 줄이는 (최대) 폭이고, slope 는 기준을 1%p 넘을 때마다 옮기는 폭(%p)이다.
  *          거래를 줄이는 값이 둘 있다. buffer(fixed)는 기준을 이만큼 더 넘어야 추세가 바뀐 것으로 보고,
  *          step(proportional)은 비중을 이만큼 이상 옮길 때만 목표를 바꾼다.
+ *          withGold 면 금이 내리는 추세일 때 금을 모두 판다.
+ * @typedef {{stock: ArrayLike<number>, isGoldOut?: ArrayLike<number> | null}} Tilt 달마다 주식의 목표 비중을 옮길 폭과 금을 팔지
  */
 
-/** 달마다 그달 말까지 lookback 개월 동안의 주식과 현금 수익률. 기간이 모자라면 NaN 이다. */
-export function trailingReturns({ returns, riskFree }, lookback) {
+const VOTE_LOOKBACKS = [3, 6, 9, 12];
+const VOTE_MARGIN = 2; // 넷 중 셋이 같은 쪽이거나, 둘이 같은 쪽이고 나머지가 어느 쪽도 아닐 때
+const CONFIRM_LOOKBACK = 12;
+
+/** 달마다 그달 말까지 lookback 개월의 수익률과 현금 수익률. 기간이 모자라면 NaN 이다. */
+function trailingReturns({ returns, riskFree }, asset, lookback) {
   const trailing = (valueAt) =>
     Float64Array.from(returns, (_, end) => {
       if (end + 1 < lookback) return NaN;
@@ -81,36 +93,104 @@ export function trailingReturns({ returns, riskFree }, lookback) {
       for (let t = end - lookback + 1; t <= end; t++) value *= 1 + valueAt(t);
       return value - 1;
     });
-  return { stock: trailing((t) => returns[t][STOCK]), cash: trailing((t) => riskFree[t]) };
+  const cash = trailing((t) => riskFree[t]);
+  return { recent: trailing((t) => returns[t][asset]), upper: cash, lower: cash };
+}
+
+/** 달마다 그달 말의 가격이 최근 lookback 개월 말의 평균보다 얼마나 높은지. */
+function averageGaps({ returns }, asset, lookback) {
+  const prices = new Float64Array(returns.length + 1);
+  prices[0] = 1;
+  returns.forEach((row, t) => {
+    prices[t + 1] = prices[t] * (1 + row[asset]);
+  });
+  const recent = Float64Array.from(returns, (_, t) => {
+    if (t + 1 < lookback) return NaN;
+    let total = 0;
+    for (let index = t + 2 - lookback; index <= t + 1; index++) total += prices[index];
+    return prices[t + 1] / (total / lookback) - 1;
+  });
+  const zeros = new Float64Array(returns.length);
+  return { recent, upper: zeros, lower: zeros };
+}
+
+/** 같은 계산을 되풀이하지 않도록 수익률과 추세를 기억해 둔다. 여러 설정을 계산할 때 하나를 함께 쓴다. */
+export function trendReader(panel) {
+  const memo = new Map();
+  const once = (key, compute) => {
+    if (!memo.has(key)) memo.set(key, compute());
+    return memo.get(key);
+  };
+  /** 달마다 추세를 확인하는 달이면 1. */
+  const checksOf = (every) => once(`checks ${every}`, () => Uint8Array.from(panel.months, (month) => (Number(month.slice(-2)) % every === 0 ? 1 : 0)));
+  const readingsOf = (asset, isAverage, lookback) =>
+    once(`readings ${asset} ${isAverage} ${lookback}`, () => (isAverage ? averageGaps : trailingReturns)(panel, asset, lookback));
+
+  /** 달마다 오르는 중이면 1, 내리는 중이면 -1, 둘 다 아니면 0. */
+  const trendsBy = (asset, isAverage, lookback, { every, buffer }, custom = null) =>
+    once(`trends ${asset} ${isAverage} ${lookback} ${every} ${buffer} ${custom?.high} ${custom?.low}`, () => {
+      const { recent, upper, lower } = readingsOf(asset, isAverage, lookback);
+      const checks = checksOf(every);
+      let trend = 0;
+      return Int8Array.from(recent, (value, t) => {
+        if (!Number.isNaN(value) && checks[t]) trend = nextTrend(trend, value, custom?.high ?? upper[t], custom?.low ?? lower[t], buffer);
+        return trend;
+      });
+    });
+
+  const combined = (asset, name, momentum, lookbacks, margin) =>
+    once(`${name} ${asset} ${lookbacks} ${momentum.every} ${momentum.buffer}`, () => {
+      const all = lookbacks.map((lookback) => trendsBy(asset, false, lookback, momentum));
+      return all[0].map((_, t) => {
+        const total = all.reduce((sum, trends) => sum + trends[t], 0);
+        return total >= margin ? 1 : total <= -margin ? -1 : 0;
+      });
+    });
+
+  const trendsOf = (asset, momentum) => {
+    const { signal, lookback, basis, high, low } = momentum;
+    if (signal === "vote") return combined(asset, signal, momentum, VOTE_LOOKBACKS, VOTE_MARGIN);
+    if (signal === "confirm") return combined(asset, signal, momentum, [lookback, CONFIRM_LOOKBACK], 2);
+    // 직접 정한 기준은 주식의 수익률을 두고 정한 값이므로 금에는 쓰지 않는다.
+    const isCustom = signal === "return" && basis === "custom" && asset === STOCK;
+    return trendsBy(asset, signal === "average", lookback, momentum, isCustom ? { high, low } : null);
+  };
+  return { trendsOf, readingsOf, checksOf };
 }
 
 /**
- * 달마다 주식의 목표 비중을 얼마나 옮길지 정한다. 그달 말까지의 수익률만 쓰므로 다음 달의 수익률부터 영향을 준다.
+ * 달마다 목표 비중을 어떻게 옮길지 정한다. 그달 말까지의 값만 쓰므로 다음 달의 수익률부터 영향을 준다.
  * 과거 수익률이 모자라는 처음 몇 달은 옮기지 않고, 확인하지 않는 달은 앞의 값을 유지한다.
  * @param {{returns: number[][], riskFree: number[], months: string[]}} panel
  * @param {Momentum} momentum
- * @param {{stock: Float64Array, cash: Float64Array}} [trailing] 여러 설정을 계산할 때 되풀이하지 않도록 미리 구한 값
- * @returns {Float64Array} 0.2 면 20%p 늘린다
+ * @returns {Tilt}
  */
-export function momentumShifts(panel, momentum, trailing = trailingReturns(panel, momentum.lookback)) {
-  const { every, basis, high, low, move, up, down, slope, buffer, step } = momentum;
-  const { months } = panel;
-  const shifts = new Float64Array(months.length);
-  let trend = 0; // 1 이면 오르는 중, -1 이면 내리는 중
+export function momentumTilt(panel, momentum, reader = trendReader(panel)) {
+  const { move, up, down, withGold } = momentum;
+  const stock = move === "proportional" ? proportionalShifts(momentum, reader) : fixedShifts(reader.trendsOf(STOCK, momentum), up, down);
+  return { stock, isGoldOut: withGold ? reader.trendsOf(GOLD, momentum).map((trend) => (trend < 0 ? 1 : 0)) : null };
+}
+
+// 수만 번 부르므로 아래 둘은 배열을 만드는 함수 대신 반복문을 쓴다.
+
+function fixedShifts(trends, up, down) {
+  const shifts = new Float64Array(trends.length);
+  for (let t = 0; t < trends.length; t++) shifts[t] = trends[t] > 0 ? up : trends[t] < 0 ? -down : 0;
+  return shifts;
+}
+
+function proportionalShifts({ lookback, every, basis, high, low, up, down, slope, step }, { readingsOf, checksOf }) {
+  const { recent, upper, lower } = readingsOf(STOCK, false, lookback);
+  const isCustom = basis === "custom";
+  const checks = checksOf(every);
+  const shifts = new Float64Array(recent.length);
   let shift = 0;
-  for (let t = 0; t < months.length; t++) {
-    const recent = trailing.stock[t];
-    if (!Number.isNaN(recent) && Number(months[t].slice(-2)) % every === 0) {
-      const upper = basis === "cash" ? trailing.cash[t] : high;
-      const lower = basis === "cash" ? trailing.cash[t] : low;
-      if (move === "fixed") {
-        trend = nextTrend(trend, recent, upper, lower, buffer);
-        shift = trend > 0 ? up : trend < 0 ? -down : 0;
-      } else {
-        const excess = Math.max(recent - upper, 0) + Math.min(recent - lower, 0);
-        const next = Math.min(Math.max(excess * slope, -down), up);
-        if (Math.abs(next - shift) >= step - WEIGHT_TOLERANCE) shift = next;
-      }
+  for (let t = 0; t < recent.length; t++) {
+    const value = recent[t];
+    if (!Number.isNaN(value) && checks[t]) {
+      const excess = Math.max(value - (isCustom ? high : upper[t]), 0) + Math.min(value - (isCustom ? low : lower[t]), 0);
+      const next = Math.min(Math.max(excess * slope, -down), up);
+      if (Math.abs(next - shift) >= step - WEIGHT_TOLERANCE) shift = next;
     }
     shifts[t] = shift;
   }
@@ -125,16 +205,28 @@ function nextTrend(trend, recent, upper, lower, buffer) {
   return isHigh ? 1 : -1;
 }
 
-/** 주식의 목표 비중. 처음부터 주식이 없는 조합은 옮기지 않는다. */
-const shiftedStock = (weights, shift) => (weights[STOCK] > 0 ? Math.min(Math.max(weights[STOCK] + shift, 0), 1) : 0);
-
-/** 주식을 뺀 나머지는 원래 비중에 비례해 나눈다. 나머지가 없는 조합은 현금으로 채운다. */
-function setTargets(targets, weights, stock) {
-  const rest = 1 - weights[STOCK];
-  const hasRest = rest > WEIGHT_TOLERANCE;
-  for (let j = 0; j < weights.length; j++) targets[j] = hasRest ? (weights[j] / rest) * (1 - stock) : 0;
-  if (!hasRest) targets[CASH] = 1 - stock;
-  targets[STOCK] = stock;
+/**
+ * 추세에 따라 옮긴 목표 비중. 처음부터 주식이 없는 조합은 주식을 옮기지 않는다.
+ * 주식을 뺀 나머지는 원래 비중에 비례해 나누고, 나머지가 없으면 현금으로 채운다. 판 금은 두 채권에 비례해 나누고, 채권이 없으면 현금으로 둔다.
+ */
+function tiltedTargets(weights, shift, isGoldOut) {
+  const targets = Float64Array.from(weights);
+  if (weights[STOCK] > 0) {
+    const stock = Math.min(Math.max(weights[STOCK] + shift, 0), 1);
+    const rest = 1 - weights[STOCK];
+    const hasRest = rest > WEIGHT_TOLERANCE;
+    for (let j = 0; j < weights.length; j++) targets[j] = hasRest ? (weights[j] / rest) * (1 - stock) : 0;
+    if (!hasRest) targets[CASH] = 1 - stock;
+    targets[STOCK] = stock;
+  }
+  if (isGoldOut) {
+    const gold = targets[GOLD];
+    const bonds = BONDS.reduce((total, j) => total + targets[j], 0);
+    targets[GOLD] = 0;
+    if (bonds > WEIGHT_TOLERANCE) for (const j of BONDS) targets[j] *= 1 + gold / bonds;
+    else targets[CASH] += gold;
+  }
+  return targets;
 }
 
 /* ── 리밸런싱 ───────────────────────────────────────────────── */
@@ -148,14 +240,17 @@ function setTargets(targets, weights, stock) {
  * 한 조합을 처음부터 끝까지 굴린다.
  * @param {{returns: number[][], months: string[]}} panel
  * @param {number[]} weights 합계 1
- * @param {{rule: Rule, cost: number, shifts?: Float64Array | null}} options cost 는 매매한 비중(판 것과 산 것의 합)에 곱하는 비용.
- *        shifts 는 momentumShifts 의 결과다. 있으면 목표 비중이 달라진 달에도 되돌리고, 범위는 그때의 목표로 판정한다.
+ * @param {{rule: Rule, cost: number, maxTrades?: number, tilt?: Tilt | null}} options cost 는 매매한 비중(판 것과 산 것의 합)에 곱하는 비용.
+ *        maxTrades 는 달력으로 한 해에 거래할 수 있는 횟수다. 다 쓰면 다음 해까지 기다렸다가 그때의 목표와 비중으로 다시 판정한다.
+ *        tilt 는 momentumTilt 의 결과다. 있으면 목표 비중이 달라진 달에도 되돌리고, 범위는 그때의 목표로 판정한다.
  * @param {(t: number, weights: Float64Array, isRebalanced: boolean) => void} [onMonth] 되돌리기 전의 월말 비중을 받는다
  * @returns {{values: Float64Array, rebalances: number}} values[0] 은 시작값 1 이고 values[t + 1] 이 months[t] 의 월말 값이다
  */
-export function simulate({ returns, months }, weights, { rule, cost, shifts = null }, onMonth) {
+export function simulate({ returns, months }, weights, { rule, cost, maxTrades = Infinity, tilt = null }, onMonth) {
   const current = Float64Array.from(weights);
-  const targets = Float64Array.from(weights);
+  let targets = Float64Array.from(weights);
+  let applied = { shift: 0, isGoldOut: 0 };
+  let tradesThisYear = 0;
   const values = new Float64Array(returns.length + 1);
   values[0] = 1;
   let value = 1;
@@ -170,13 +265,23 @@ export function simulate({ returns, months }, weights, { rule, cost, shifts = nu
     value *= total;
     for (let j = 0; j < current.length; j++) current[j] /= total;
 
-    const stock = shifts ? shiftedStock(weights, shifts[t]) : targets[STOCK];
-    const isMoved = Math.abs(stock - targets[STOCK]) > WEIGHT_TOLERANCE;
-    if (isMoved) setTargets(targets, weights, stock);
-
-    const isRebalanced = isMoved || needsRebalance(current, targets, rule, months[t]);
+    if (tradesThisYear > 0 && months[t].endsWith(JANUARY)) tradesThisYear = 0;
+    let isRebalanced = false;
+    if (tradesThisYear < maxTrades) {
+      let isMoved = false;
+      const shift = tilt ? tilt.stock[t] : 0;
+      const isGoldOut = tilt?.isGoldOut?.[t] ?? 0;
+      if (shift !== applied.shift || isGoldOut !== applied.isGoldOut) {
+        const next = tiltedTargets(weights, shift, isGoldOut);
+        isMoved = next.some((target, j) => Math.abs(target - targets[j]) > WEIGHT_TOLERANCE);
+        applied = { shift, isGoldOut };
+        if (isMoved) targets = next;
+      }
+      isRebalanced = isMoved || needsRebalance(current, targets, rule, months[t]);
+    }
     onMonth?.(t, current, isRebalanced);
     if (isRebalanced) {
+      tradesThisYear++;
       rebalances++;
       if (cost > 0) value *= 1 - cost * tradedShare(current, targets);
       current.set(targets);
@@ -358,19 +463,16 @@ export const MOMENTUM_METRICS = [...SCAN_METRICS, "trades", "firstSharpe", "seco
 export function scanMomentums(panel, weights, settings, options, results, from, to) {
   const { riskFree, months } = panel;
   const half = Math.floor(months.length / 2);
-  const trailings = new Map();
-  const trailingOf = (lookback) => {
-    if (!trailings.has(lookback)) trailings.set(lookback, trailingReturns(panel, lookback));
-    return trailings.get(lookback);
-  };
+  const laterRiskFree = riskFree.slice(half);
+  const reader = trendReader(panel);
   for (let index = from; index < to; index++) {
     const momentum = settings[index];
-    const shifts = momentum && momentumShifts(panel, momentum, trailingOf(momentum.lookback));
-    const { values, rebalances } = simulate(panel, weights, { ...options, shifts });
+    const tilt = momentum && momentumTilt(panel, momentum, reader);
+    const { values, rebalances } = simulate(panel, weights, { ...options, tilt });
     const metrics = coreMetrics(values, riskFree);
     for (const key of SCAN_METRICS) results[key][index] = metrics[key];
     results.trades[index] = rebalances / (months.length / MONTHS_PER_YEAR);
     results.firstSharpe[index] = coreMetrics(values.subarray(0, half + 1), riskFree).sharpe;
-    results.secondSharpe[index] = coreMetrics(values.subarray(half), riskFree.slice(half)).sharpe;
+    results.secondSharpe[index] = coreMetrics(values.subarray(half), laterRiskFree).sharpe;
   }
 }

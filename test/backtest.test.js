@@ -10,7 +10,7 @@ import {
   correlations,
   drawdowns,
   measure,
-  momentumShifts,
+  momentumTilt,
   returnPanel,
   rollingReturns,
   scanMixes,
@@ -28,8 +28,8 @@ const BAND = { kind: "band", below: 0.2, above: 0.2, check: "monthly" };
 function assertNear(actual, expected, tolerance, name) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: ${actual} 은 ${expected} 이어야 한다`);
 }
-/** 참고 구현의 기대값은 매매 비용이 없을 때의 결과다. */
-const measured = (combo, scenario) => evaluate(DATA, { ...DEFAULT_COMBO, ...combo, cost: 0 }, scenario).metrics;
+/** 참고 구현의 기대값은 매매 비용과 한 해 거래 한도가 없을 때의 결과다. */
+const measured = (combo, scenario) => evaluate(DATA, { ...DEFAULT_COMBO, ...combo, cost: 0, maxTrades: 12 }, scenario).metrics;
 
 /** 월별 수익률을 직접 적은 작은 기간. */
 function tiny(returns, firstMonth = 1) {
@@ -132,13 +132,14 @@ test("아래로 벗어난 범위와 위로 벗어난 범위를 따로 본다", (
   assert.equal(count([0.2, 0.8], -0.5, { below: 0.44, above: 0.12 }), 1);
 });
 
-const MOMENTUM = { lookback: 2, every: 1, basis: "custom", high: 0.1, low: 0, move: "fixed", up: 0.2, down: 0.3, slope: 1, buffer: 0, step: 0 };
+const MOMENTUM = { signal: "return", lookback: 2, every: 1, basis: "custom", high: 0.1, low: 0, move: "fixed", up: 0.2, down: 0.3, slope: 1, buffer: 0, step: 0, withGold: false };
+const shiftsOf = (panel, momentum) => momentumTilt(panel, momentum).stock;
 const rounded = (values) => Array.from(values, (value) => Number(value.toFixed(6)));
 
 test("추세 전략은 그달까지의 수익률로 비중을 옮기고, 기간이 모자라면 옮기지 않는다", () => {
   const stock = [0.5, 0.1, -0.05, 0, -0.1]; // 두 달 수익률: 없음, 65%, 4.5%, -5%, -10%
   const panel = tiny(stock.map((value) => [value, 0]));
-  const shifts = (changes) => rounded(momentumShifts(panel, { ...MOMENTUM, ...changes }));
+  const shifts = (changes) => rounded(shiftsOf(panel, { ...MOMENTUM, ...changes }));
   assert.deepEqual(shifts({}), [0, 0.2, 0, -0.3, -0.3]);
   assert.deepEqual(shifts({ move: "proportional" }), [0, 0.2, 0, -0.05, -0.1]); // 늘리는 폭은 최대에서 멈춘다
   assert.deepEqual(shifts({ move: "proportional", slope: 5 }), [0, 0.2, 0, -0.25, -0.3]);
@@ -148,29 +149,29 @@ test("추세 전략은 그달까지의 수익률로 비중을 옮기고, 기간�
 });
 
 test("기준과 정확히 같은 수익률은 두 기준이 다를 때만 그쪽으로 본다", () => {
-  const shift = (value, changes) => momentumShifts(tiny([[value, 0]]), { ...MOMENTUM, lookback: 1, ...changes })[0];
+  const shift = (value, changes) => shiftsOf(tiny([[value, 0]]), { ...MOMENTUM, lookback: 1, ...changes })[0];
   assert.deepEqual([shift(0, {}), shift(0, { high: 0 }), shift(0.01, { high: 0 })], [-0.3, 0, 0.2]);
 });
 
 test("추세가 바뀌었다고 볼 차이를 두면 기준 근처에서 사고팔기를 되풀이하지 않는다", () => {
   const panel = tiny([0.03, -0.01, 0.06, -0.04, -0.05, 0.04, 0.05].map((value) => [value, 0]));
-  const shifts = (changes) => rounded(momentumShifts(panel, { ...MOMENTUM, lookback: 1, high: 0, ...changes }));
+  const shifts = (changes) => rounded(shiftsOf(panel, { ...MOMENTUM, lookback: 1, high: 0, ...changes }));
   assert.deepEqual(shifts({}), [0.2, -0.3, 0.2, -0.3, -0.3, 0.2, 0.2]);
   assert.deepEqual(shifts({ buffer: 0.05 }), [0, 0, 0.2, 0.2, -0.3, -0.3, 0.2]); // 5%p 를 넘을 때까지 앞의 추세를 유지한다
   // 두 기준이 다르면 오르던 추세가 끝났을 때 원래 비중으로 돌아간다.
-  assert.deepEqual(rounded(momentumShifts(tiny([[0.2, 0], [0.06, 0], [0.04, 0], [-0.06, 0]]), { ...MOMENTUM, lookback: 1, buffer: 0.05 })), [0.2, 0.2, 0, -0.3]);
+  assert.deepEqual(rounded(shiftsOf(tiny([[0.2, 0], [0.06, 0], [0.04, 0], [-0.06, 0]]), { ...MOMENTUM, lookback: 1, buffer: 0.05 })), [0.2, 0.2, 0, -0.3]);
 });
 
 test("비례 방식은 최소 폭 이상 달라질 때만 목표를 바꾼다", () => {
   const panel = tiny([0.04, 0.06, 0.1, 0.12, 0, 0.3].map((value) => [value, 0]));
   const momentum = { ...MOMENTUM, lookback: 1, high: 0, move: "proportional", step: 0.05 };
-  assert.deepEqual(rounded(momentumShifts(panel, momentum)), [0, 0.06, 0.06, 0.12, 0, 0.2]);
+  assert.deepEqual(rounded(shiftsOf(panel, momentum)), [0, 0.06, 0.06, 0.12, 0, 0.2]);
 });
 
 test("추세 설정을 한꺼번에 계산해도 하나씩 계산한 값과 같고, 앞뒤 절반의 샤프지수를 구한다", () => {
   const { panel, options } = engineInput(DATA, DEFAULT_COMBO, "krw");
   const grid = momentumGrid(60);
-  const chosen = [0, 1, 20000, grid.length - 1].map((index) => grid[index]);
+  const chosen = [0, 1, 20000, 45000, 47500, grid.length - 1].map((index) => grid[index]);
   const results = Object.fromEntries(MOMENTUM_METRICS.map((key) => [key, new Float64Array(chosen.length)]));
   const settings = chosen.map((momentum) => (momentum.kind === "off" ? null : engineMomentum(momentum)));
   scanMomentums(panel, [0.6, 0.1, 0.2, 0.1, 0], settings, options, results, 0, chosen.length);
@@ -184,11 +185,69 @@ test("추세 설정을 한꺼번에 계산해도 하나씩 계산한 값과 같�
   });
 });
 
+test("다수결은 여러 기간의 추세가 기울 때, 일치는 두 기간이 같을 때만 비중을 옮긴다", () => {
+  // 12개월 동안 오른 뒤 크게 내리면 짧은 기간부터 내리는 추세로 바뀐다.
+  const returns = [...Array(12).fill(0.02), -0.1, -0.05, -0.05, -0.05];
+  const panel = { returns: returns.map((value) => [value, 0]), riskFree: returns.map(() => 0), months: returns.map((_, t) => `${2020 + Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`) };
+  const shifts = (signal, lookback) => rounded(shiftsOf(panel, { ...MOMENTUM, basis: "cash", signal, lookback }));
+  // 3, 6, 9, 12개월의 부호가 13번째 달에는 -, -, +, + 이고 14번째 달에는 -, -, -, + 다.
+  assert.deepEqual(shifts("vote").slice(4, 7), [0, 0.2, 0.2]); // 처음에는 3개월과 6개월이 모두 있어야 움직인다
+  assert.deepEqual(shifts("vote").slice(11), [0.2, 0, -0.3, -0.3, -0.3]);
+  assert.deepEqual(shifts("confirm", 3).slice(10), [0, 0.2, 0, 0, -0.3, -0.3]);
+});
+
+test("평균 가격과 비교하면 지금 가격이 월말 평균보다 높은지로 추세를 정한다", () => {
+  const panel = tiny([[0, 0], [0.1, 0], [-0.05, 0], [-0.05, 0]]); // 가격: 1, 1.1, 1.045, 0.99275
+  assert.deepEqual(rounded(shiftsOf(panel, { ...MOMENTUM, signal: "average", lookback: 3 })), [0, 0, -0.3, -0.3]);
+  assert.deepEqual(rounded(shiftsOf(panel, { ...MOMENTUM, signal: "average", lookback: 2 })), [0, 0.2, -0.3, -0.3]);
+});
+
+test("금도 추세를 따르면 내리는 동안 금을 팔아 두 채권에 비례해 옮긴다", () => {
+  const panel = tiny([[0.01, -0.01, 0, 0, 0], [0, 0, 0, 0, 0]]);
+  const tilt = momentumTilt(panel, { ...MOMENTUM, basis: "cash", lookback: 1, up: 0, withGold: true });
+  assert.deepEqual(Array.from(tilt.isGoldOut), [1, 0]);
+  const targets = (weights) => {
+    let seen = null;
+    const held = { stock: [0, 0], isGoldOut: [1, 1] };
+    simulate(tiny([[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]), weights, { rule: { kind: "none" }, cost: 0, tilt: held }, (_, current) => (seen = rounded(current)));
+    return seen;
+  };
+  assert.deepEqual(targets([0.6, 0.1, 0.2, 0.1, 0]), [0.6, 0, 0.266667, 0.133333, 0]);
+  assert.deepEqual(targets([0.6, 0.4, 0, 0, 0]), [0.6, 0, 0, 0, 0.4]);
+});
+
+test("한 해의 거래 한도를 다 쓰면 다음 해에 그때의 목표로 맞춘다", () => {
+  const months = ["2020-10", "2020-11", "2020-12", "2021-01", "2021-02"];
+  const panel = { months, returns: months.map(() => [0, 0]), riskFree: months.map(() => 0) };
+  const traded = (maxTrades, stock) => {
+    const at = [];
+    simulate(panel, [0.5, 0.5], { rule: { kind: "none" }, cost: 0, maxTrades, tilt: { stock } }, (t, _, isRebalanced) => isRebalanced && at.push(months[t]));
+    return at;
+  };
+  assert.deepEqual(traded(12, [0.1, 0, 0.2, 0.2, 0]), ["2020-10", "2020-11", "2020-12", "2021-02"]);
+  assert.deepEqual(traded(1, [0.1, 0, 0.2, 0.2, 0]), ["2020-10", "2021-01"]);
+  assert.deepEqual(traded(1, [0.1, 0, 0.1, 0.1, 0.1]), ["2020-10"]); // 기다리는 동안 원래 목표로 돌아오면 거래하지 않는다
+});
+
+test("기본 한도에서는 어떤 규칙과 추세 전략도 한 해에 네 번 이상 거래하지 않는다", () => {
+  for (const every of [1, 3]) {
+    const momentum = { ...DEFAULT_COMBO.momentum, kind: "stock", signal: "return", lookback: 1, buffer: 0, every, withGold: true };
+    const perYear = new Map();
+    const { panel } = engineInput(DATA, DEFAULT_COMBO, "usd");
+    const count = (t, _, isRebalanced) => {
+      const year = panel.months[t].slice(0, 4);
+      perYear.set(year, (perYear.get(year) ?? 0) + (isRebalanced ? 1 : 0));
+    };
+    evaluate(DATA, { ...DEFAULT_COMBO, rule: { ...DEFAULT_COMBO.rule, below: 5, above: 5 }, momentum }, "usd", count);
+    assert.equal(Math.max(...perYear.values()), 3);
+  }
+});
+
 test("추세로 목표가 바뀐 달에 새 목표로 맞추고, 나머지 자산은 원래 비중대로 나눈다", () => {
   const panel = tiny([[0, 0, 0], [0, 0, 0], [0.1, 0, 0]]);
   const seen = [];
   const run = (weights, shifts, cost = 0) =>
-    simulate(panel, weights, { rule: { kind: "none" }, cost, shifts }, (_, current, isRebalanced) => seen.push([rounded(current), isRebalanced]));
+    simulate(panel, weights, { rule: { kind: "none" }, cost, tilt: { stock: shifts } }, (_, current, isRebalanced) => seen.push([rounded(current), isRebalanced]));
   const { values, rebalances } = run([0.6, 0.3, 0.1], [0.2, 0.2, 0.2], 0.01);
   assert.equal(rebalances, 1); // 같은 목표를 유지하는 달에는 거래하지 않는다
   assert.deepEqual(seen[1], [[0.8, 0.15, 0.05], false]);
@@ -204,13 +263,13 @@ test("추세로 목표가 바뀐 달에 새 목표로 맞추고, 나머지 자�
 test("주식뿐인 조합은 줄인 비중을 현금으로 채운다", () => {
   let last = null;
   const panel = tiny([[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]);
-  simulate(panel, [1, 0, 0, 0, 0], { rule: { kind: "none" }, cost: 0, shifts: [-0.2, -0.2] }, (_, current) => (last = rounded(current)));
+  simulate(panel, [1, 0, 0, 0, 0], { rule: { kind: "none" }, cost: 0, tilt: { stock: [-0.2, -0.2] } }, (_, current) => (last = rounded(current)));
   assert.deepEqual(last, [0.8, 0, 0, 0, 0.2]);
 });
 
 test("범위는 추세로 옮긴 목표에서 얼마나 벗어났는지로 판정한다", () => {
   const panel = tiny([[0, 0], [0.1, 0]]); // 40:60 이 42.3:57.7 이 되어 원래 목표 60% 에서는 멀지만 새 목표와는 가깝다
-  assert.equal(simulate(panel, [0.6, 0.4], { rule: BAND, cost: 0, shifts: [-0.2, -0.2] }).rebalances, 1);
+  assert.equal(simulate(panel, [0.6, 0.4], { rule: BAND, cost: 0, tilt: { stock: [-0.2, -0.2] } }).rebalances, 1);
 });
 
 test("매매 비용은 판 비중과 산 비중을 더해 곱한다", () => {
