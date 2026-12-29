@@ -103,7 +103,7 @@ export function searchScreen(data, tools) {
       scenarioPicker(tools, refresh),
       scan.node,
       el("p", { class: "hint", text: `비중은 ${ASSETS.map((asset) => ASSET_LABELS[asset]).join(" / ")} 순서입니다. 누르면 계산기에서 엽니다.` }),
-      el("p", { class: "hint", text: `지수, 환 노출, 규칙은 계산기의 설정을 씁니다. 지금 조합: ${comboName(combo)}` }),
+      el("p", { class: "hint", text: `지수, 환 노출, 규칙, 추세 전략은 계산기의 설정을 씁니다. 지금 조합: ${comboName(combo)}` }),
     ),
   ];
 }

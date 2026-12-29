@@ -9,6 +9,8 @@
 
 /** 비중 배열의 순서. 데이터와 저장한 조합이 모두 이 순서를 따른다. */
 export const ASSETS = ["stock", "gold", "bond10", "bond2", "cash"];
+const STOCK = ASSETS.indexOf("stock");
+const CASH = ASSETS.indexOf("cash");
 
 const DOLLAR_SERIES = { gold: "gold", bond10: "ust10", bond2: "ust2", cash: "cash" };
 const WON_SERIES = { bond10: "ktb10", bond2: "ktb2", cash: "krf" };
@@ -21,6 +23,7 @@ const GOLD_BULL_MARKETS = [
 const MONTHS_PER_YEAR = 12;
 const DECEMBER = "12";
 const BAND_TOLERANCE = 1e-12; // 정확히 기준만큼 벗어난 것을 계산 오차로 놓치지 않는다
+const WEIGHT_TOLERANCE = 1e-12; // 목표 비중의 차이가 이보다 작으면 같은 것으로 본다
 const MIN_DEVIATION = 1e-9; // 표준편차가 이보다 작으면 변하지 않는 자산으로 본다
 
 /* ── 수익률 ─────────────────────────────────────────────────── */
@@ -58,6 +61,62 @@ export function returnPanel(data, { scenario, stock, exposure }) {
   return { returns: wonMonths.map((_, i) => ASSETS.map((asset) => mixed(asset, i))), riskFree: krw.krf, months: wonMonths };
 }
 
+/* ── 추세 전략 ──────────────────────────────────────────────── */
+
+/**
+ * @typedef {{lookback: number, every: number, basis: "cash" | "custom", high: number, low: number,
+ *            move: "fixed" | "proportional", up: number, down: number, slope: number}} Momentum
+ *          lookback 개월의 주식 수익률을 every 개월마다 확인한다. high 와 low 는 basis 가 custom 일 때의 기준이다.
+ *          up 과 down 은 비중을 늘리고 줄이는 (최대) 폭이고, slope 는 기준을 1%p 넘을 때마다 옮기는 폭(%p)이다.
+ */
+
+/**
+ * 달마다 주식의 목표 비중을 얼마나 옮길지 정한다. 그달 말까지의 수익률만 쓰므로 다음 달의 수익률부터 영향을 준다.
+ * 과거 수익률이 모자라는 처음 몇 달은 옮기지 않고, 확인하지 않는 달은 앞의 값을 유지한다.
+ * @param {{returns: number[][], riskFree: number[], months: string[]}} panel
+ * @param {Momentum} momentum
+ * @returns {Float64Array} 0.2 면 20%p 늘린다
+ */
+export function momentumShifts({ returns, riskFree, months }, { lookback, every, basis, high, low, move, up, down, slope }) {
+  const shifts = new Float64Array(months.length);
+  const growth = (valueAt, end) => {
+    let value = 1;
+    for (let t = end - lookback + 1; t <= end; t++) value *= 1 + valueAt(t);
+    return value - 1;
+  };
+  for (let t = 0; t < months.length; t++) {
+    const isChecked = t + 1 >= lookback && Number(months[t].slice(-2)) % every === 0;
+    if (!isChecked) {
+      shifts[t] = t > 0 ? shifts[t - 1] : 0;
+      continue;
+    }
+    const recent = growth((index) => returns[index][STOCK], t);
+    const [upper, lower] = basis === "cash" ? Array(2).fill(growth((index) => riskFree[index], t)) : [high, low];
+    if (move === "fixed") {
+      // 두 기준이 같을 때 정확히 그 값이면 어느 쪽도 아니므로 옮기지 않는다.
+      const isHigh = recent >= upper && recent > lower;
+      const isLow = recent <= lower && recent < upper;
+      shifts[t] = isHigh ? up : isLow ? -down : 0;
+    } else {
+      const excess = Math.max(recent - upper, 0) + Math.min(recent - lower, 0);
+      shifts[t] = Math.min(Math.max(excess * slope, -down), up);
+    }
+  }
+  return shifts;
+}
+
+/** 주식의 목표 비중. 처음부터 주식이 없는 조합은 옮기지 않는다. */
+const shiftedStock = (weights, shift) => (weights[STOCK] > 0 ? Math.min(Math.max(weights[STOCK] + shift, 0), 1) : 0);
+
+/** 주식을 뺀 나머지는 원래 비중에 비례해 나눈다. 나머지가 없는 조합은 현금으로 채운다. */
+function setTargets(targets, weights, stock) {
+  const rest = 1 - weights[STOCK];
+  const hasRest = rest > WEIGHT_TOLERANCE;
+  for (let j = 0; j < weights.length; j++) targets[j] = hasRest ? (weights[j] / rest) * (1 - stock) : 0;
+  if (!hasRest) targets[CASH] = 1 - stock;
+  targets[STOCK] = stock;
+}
+
 /* ── 리밸런싱 ───────────────────────────────────────────────── */
 
 /**
@@ -69,12 +128,14 @@ export function returnPanel(data, { scenario, stock, exposure }) {
  * 한 조합을 처음부터 끝까지 굴린다.
  * @param {{returns: number[][], months: string[]}} panel
  * @param {number[]} weights 합계 1
- * @param {{rule: Rule, cost: number}} options cost 는 매매한 비중(판 것과 산 것의 합)에 곱하는 비용
+ * @param {{rule: Rule, cost: number, shifts?: Float64Array | null}} options cost 는 매매한 비중(판 것과 산 것의 합)에 곱하는 비용.
+ *        shifts 는 momentumShifts 의 결과다. 있으면 목표 비중이 달라진 달에도 되돌리고, 범위는 그때의 목표로 판정한다.
  * @param {(t: number, weights: Float64Array, isRebalanced: boolean) => void} [onMonth] 되돌리기 전의 월말 비중을 받는다
  * @returns {{values: Float64Array, rebalances: number}} values[0] 은 시작값 1 이고 values[t + 1] 이 months[t] 의 월말 값이다
  */
-export function simulate({ returns, months }, weights, { rule, cost }, onMonth) {
+export function simulate({ returns, months }, weights, { rule, cost, shifts = null }, onMonth) {
   const current = Float64Array.from(weights);
+  const targets = Float64Array.from(weights);
   const values = new Float64Array(returns.length + 1);
   values[0] = 1;
   let value = 1;
@@ -89,12 +150,16 @@ export function simulate({ returns, months }, weights, { rule, cost }, onMonth) 
     value *= total;
     for (let j = 0; j < current.length; j++) current[j] /= total;
 
-    const isRebalanced = needsRebalance(current, weights, rule, months[t]);
+    const stock = shifts ? shiftedStock(weights, shifts[t]) : targets[STOCK];
+    const isMoved = Math.abs(stock - targets[STOCK]) > WEIGHT_TOLERANCE;
+    if (isMoved) setTargets(targets, weights, stock);
+
+    const isRebalanced = isMoved || needsRebalance(current, targets, rule, months[t]);
     onMonth?.(t, current, isRebalanced);
     if (isRebalanced) {
       rebalances++;
-      if (cost > 0) value *= 1 - cost * tradedShare(current, weights);
-      current.set(weights);
+      if (cost > 0) value *= 1 - cost * tradedShare(current, targets);
+      current.set(targets);
     }
     values[t + 1] = value;
   }

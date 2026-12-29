@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, isSameCombo, parseCombo, rulesToCompare } from "../public/core/tactics.js";
+import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, isSameCombo, momentumsToCompare, parseCombo, rulesToCompare } from "../public/core/tactics.js";
 import { logTicks, niceTicks } from "../public/plots.js";
 
 const withChanges = (changes) => parseCombo({ ...DEFAULT_COMBO, ...changes });
@@ -53,6 +53,32 @@ test("규칙 비교에는 직접 정한 범위도 순서에 맞게 들어간다"
 test("아래와 위를 나누기 전에 저장한 조합은 양쪽에 같은 범위를 쓴다", () => {
   const { combo } = withChanges({ rule: { kind: "band", band: 15, check: "monthly" } });
   assert.deepEqual(combo.rule, { kind: "band", below: 15, above: 15, check: "monthly" });
+});
+
+const FOLLOWING = { ...DEFAULT_COMBO.momentum, kind: "stock" };
+const withMomentum = (changes) => withChanges({ momentum: { ...FOLLOWING, ...changes } });
+
+test("추세 전략은 쓰는 값만 확인하고, 예전에 저장한 조합에서는 쓰지 않는다", () => {
+  const { momentum: _, ...old } = DEFAULT_COMBO;
+  assert.ok(isSameCombo(parseCombo(old).combo, DEFAULT_COMBO));
+  assert.ok(isSameCombo(withMomentum({ kind: "off", up: "x" }).combo, DEFAULT_COMBO));
+  assert.ok(isSameCombo(withMomentum({ high: "x", slope: "" }).combo, withMomentum({}).combo)); // 현금 기준과 정한 폭에서는 쓰지 않는 값이다
+  const { combo } = withMomentum({ lookback: "12", every: "3", basis: "custom", high: "5", low: "-5", up: "0" });
+  assert.deepEqual([combo.momentum.lookback, combo.momentum.every, combo.momentum.low, combo.momentum.up], [12, 3, -5, 0]);
+
+  assert.match(withMomentum({ lookback: "7" }).problem, /골라/);
+  assert.match(withMomentum({ basis: "custom", high: "0", low: "5" }).problem, /클 수 없습니다/);
+  assert.match(withMomentum({ basis: "custom", high: "" }).problem, /기준 수익률/);
+  assert.match(withMomentum({ down: "101" }).problem, /폭/);
+  assert.match(withMomentum({ move: "proportional", slope: "0" }).problem, /1%p/);
+});
+
+test("추세 전략의 이름은 결과를 바꾸는 설정을 모두 구분한다", () => {
+  assert.equal(comboName(withMomentum({}).combo), "60/10/20/10/0 · 추세 6개월");
+  const changes = { every: "3", basis: "custom", move: "proportional", slope: "0.5", up: "30" };
+  assert.equal(comboName(withMomentum(changes).combo), "60/10/20/10/0 · 추세 6개월 3개월마다 기준 10%/0% 비례 0.5배 +30/-20%p");
+  assert.ok(!isSameCombo(withMomentum({}).combo, DEFAULT_COMBO));
+  assert.deepEqual(momentumsToCompare(FOLLOWING).map(({ kind, lookback }) => [kind, lookback]).slice(0, 3), [["off", 6], ["stock", 1], ["stock", 3]]);
 });
 
 test("조건에 맞는 조합을 좋은 순서로 찾고, 여러 기준을 모두 만족하는 것만 남길 수 있다", () => {

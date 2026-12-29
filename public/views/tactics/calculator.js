@@ -18,6 +18,7 @@ import {
   weightsText,
 } from "../../core/tactics.js";
 import { card, el, field, help, numberInput, selectInput, toast } from "../../ui.js";
+import { momentumFields } from "./momentum.js";
 import { COMPARE_HEADS, compareCells, dataTable, mainMetricsTable, moreMetricsTable, scenarioPicker, swatch } from "./shared.js";
 
 const CUSTOM = "custom";
@@ -102,7 +103,14 @@ export function calculatorScreen(data, tools) {
 
   recalculate();
   return [
-    card("비중", weightFields(draft, recalculate), ruleFields(draft, recalculate), exposureFields(draft, recalculate), problem),
+    card(
+      "비중",
+      weightFields(draft, recalculate),
+      ruleFields(draft, recalculate),
+      momentumFields(draft, recalculate),
+      exposureFields(draft, recalculate),
+      problem,
+    ),
     card(el("div", { class: "card__title" }, el("h2", { text: "계산 결과" }), help("세 가지 기준")), results),
     card("조합 비교", compared),
   ];
