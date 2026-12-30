@@ -270,6 +270,21 @@ create table if not exists public.pia_notify_settings (
 );
 insert into public.pia_notify_settings default values on conflict do nothing;
 
+-- 국내 채권 ETF 의 날짜별 괴리율(%). 평균을 구하려고 알림 함수가 남긴다. 네이버는 지난 괴리율을 주지 않는다.
+create table if not exists public.pia_deviations (
+    symbol text    not null,
+    date   date    not null,
+    pct    numeric not null,
+    primary key (symbol, date)
+);
+-- 평소보다 비싸거나 싸다고 알린 것. key 는 종목 코드이고, 국내 금은 'gold' 하나로 본다.
+create table if not exists public.pia_premium_notices (
+    user_id uuid not null references auth.users (id) on delete cascade,
+    key     text not null,
+    side    text not null check (side in ('high', 'low')),
+    primary key (user_id, key)
+);
+
 -- ── 행 수준 보안 ───────────────────────────────────────────────
 -- 브라우저에 실리는 키는 공개되는 값이다. 남의 데이터를 막는 것은 아래 정책뿐이다.
 
@@ -282,7 +297,10 @@ alter table public.pia_transactions enable row level security;
 alter table public.pia_push_subscriptions enable row level security;
 alter table public.pia_rebuys enable row level security;
 alter table public.pia_rankings enable row level security;
-alter table public.pia_notify_settings enable row level security; -- 정책이 없으므로 서버 함수만 읽을 수 있다
+-- 아래 셋은 정책이 없으므로 서버 함수만 읽을 수 있다.
+alter table public.pia_notify_settings enable row level security;
+alter table public.pia_deviations enable row level security;
+alter table public.pia_premium_notices enable row level security;
 
 drop policy if exists "read rankings" on public.pia_rankings;
 create policy "read rankings" on public.pia_rankings for select to authenticated using (true);
@@ -591,7 +609,8 @@ revoke all
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
        public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions, public.pia_rebuys
     from anon;
-revoke all on public.pia_notify_settings, public.pia_rankings from anon, authenticated;
+revoke all on public.pia_notify_settings, public.pia_rankings, public.pia_deviations, public.pia_premium_notices
+    from anon, authenticated;
 revoke execute on function public.pia_track_rebuy() from public, anon;
 revoke execute on function public.pia_apply_sync(bigint, jsonb, jsonb) from public, anon;
 revoke execute on function public.pia_record_daily(jsonb) from public, anon;
@@ -630,6 +649,8 @@ grant select, insert, update on public.pia_daily_snapshots to service_role;
 grant select, delete on public.pia_push_subscriptions to service_role;
 grant select, update on public.pia_notify_settings to service_role;
 grant select, insert on public.pia_rankings to service_role;
+grant select, insert, update on public.pia_deviations to service_role;
+grant select, insert, update, delete on public.pia_premium_notices to service_role;
 
 -- ── 예약 작업 ─────────────────────────────────────────────────
 -- 매일 한국 시간 10시와 22시에 알림 함수를 부른다. PC 가 꺼져 있어도 동작한다.

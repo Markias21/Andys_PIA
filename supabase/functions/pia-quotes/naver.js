@@ -96,6 +96,31 @@ export function parseFundTax(payload) {
   return IS_GAIN_TAXED.get(payload?.taxationTypeCode) ?? null;
 }
 
+const HALF = 50;
+
+/**
+ * 웃돈이나 괴리율을 지켜볼 ETF 인지. 지켜볼 까닭이 없으면 null.
+ * 해외 채권은 한국 장중에 NAV 가 실제 가격을 따라가지 못해, 괴리율만으로는 비싼지 알 수 없으므로 뺀다.
+ * @returns {"gold" | "bond" | null}
+ */
+export function parseFundKind(payload) {
+  if (String(payload?.etfBaseIndex ?? "").includes("KRX 금현물")) return "gold";
+  const isBond = payload?.themeReturns?.themeLargeCodeDesc === "채권";
+  const korea = payload?.countryPortfolioList?.find(({ detailTypeCode }) => detailTypeCode === "KR");
+  return isBond && korea?.weight > HALF ? "bond" : null;
+}
+
+export function navUrl(symbol) {
+  return `https://m.stock.naver.com/api/stock/${symbol}/integration`;
+}
+
+/** 지금의 NAV. etfKeyIndicator 의 nav 는 전날 값이라 쓰지 않는다. */
+export function parseNav(payload) {
+  const nav = decimalText(payload?.totalInfos?.find(({ code }) => code === "nav")?.value);
+  if (nav === null) throw new Error("NAV 를 찾을 수 없습니다.");
+  return nav;
+}
+
 /** ETF 가 아닌 국내 종목. 상장주식과 금현물은 소액 투자자의 매매차익에 세금이 없다. 해외 종목은 통화로 가린다. */
 export function isUntaxed(symbol, payload) {
   return GOLD_CODE.test(symbol) || (DOMESTIC_CODE.test(symbol) && payload?.stockEndType === "stock");

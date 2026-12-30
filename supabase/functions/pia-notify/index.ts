@@ -11,13 +11,16 @@
 
 import { ratePerUnit } from "../../../public/core/currency.js";
 import { koreanDate, lastMonth } from "../../../public/core/dates.js";
+import { isZero } from "../../../public/core/decimal.js";
 import { buildSnapshot, symbolsOf } from "../../../public/core/snapshot.js";
 import { rankMonths } from "../../../public/core/ranking.js";
-import { BROWSER_HEADERS, fetchQuotes, fetchRates } from "../pia-quotes/market.js";
+import { fetchQuotes, fetchRates, fetchWatchedFunds } from "../pia-quotes/market.js";
+import { isGold } from "../pia-quotes/naver.js";
 import { signedInUser } from "../pia-quotes/session.js";
-import { insert, remove, rpc, select, update } from "./database.js";
+import { insert, remove, rpc, select, update, upsert } from "./database.js";
 import { noticeFor, rebuyNoticeFor } from "./notice.js";
-import { REFERENCES, chartUrl, combineGrowths, monthlyGrowths, parseChart } from "./rankData.js";
+import { GOLD_KEY, GOLD_URLS, bondExcess, deviationPct, goldExcess, historyFrom, premiumNoticeFor } from "./premium.js";
+import { REFERENCES, YAHOO_HEADERS, chartUrl, combineGrowths, monthlyGrowths, parseChart } from "./rankData.js";
 import { buildPush, createSigningKey, isPushEndpoint, publicKeyOf } from "./webpush.js";
 
 const CORS = {
@@ -102,7 +105,7 @@ async function loadRankings() {
   if (saved.length > 0) return saved;
 
   const codes = Object.values(REFERENCES).flat();
-  const growths = await Promise.all(codes.map(async (code) => [code, monthlyGrowths(parseChart(await loadChart(code)), month)] as const));
+  const growths = await Promise.all(codes.map(async (code) => [code, monthlyGrowths(parseChart(await loadChart(chartUrl(code))), month)] as const));
   const combined = combineGrowths(new Map(growths));
   const ranking = rankMonths(combined.months, combined.growths).at(-1);
   if (ranking?.month !== month) throw new Error("순위를 정할 만큼 시세가 쌓이지 않았습니다.");
@@ -110,9 +113,9 @@ async function loadRankings() {
   return [ranking];
 }
 
-async function loadChart(code: string) {
-  const response = await fetch(chartUrl(code), { headers: BROWSER_HEADERS, signal: AbortSignal.timeout(CHART_TIMEOUT_MS) });
-  if (!response.ok) throw new Error(`순위를 정할 시세를 받지 못했습니다. (${code}, ${response.status})`);
+async function loadChart(url: string) {
+  const response = await fetch(url, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(CHART_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`야후 시세를 받지 못했습니다. (${url}, ${response.status})`);
   return response.json();
 }
 
@@ -141,7 +144,57 @@ async function checkUser(userId: string, accounts: Row[], devices: Row[], rankin
     }
     sent += delivered;
   }
-  return sent + (await remindRebuys(snapshot.tax.rebuys, devices, signingKey));
+  sent += await remindRebuys(snapshot.tax.rebuys, devices, signingKey);
+  // 웃돈은 참고용이다. 확인하지 못해도 이미 보낸 알림은 그대로 둔다.
+  return sent + (await remindPremiums(userId, snapshot.investments, devices, signingKey).catch((failure) => (console.error(failure), 0)));
+}
+
+/** 금과 국내 채권 ETF 가 평소보다 비싸거나 싸지면 알린다. 팔아서 더는 없는 종목도, 비싸다고 알렸다면 돌아올 때까지 지켜본다. */
+async function remindPremiums(userId: string, investments: Row[], devices: Row[], signingKey: object) {
+  const notices = await select("pia_premium_notices", { select: "key,side", user_id: `eq.${userId}` });
+  const held = investments
+    .flatMap(({ classes }) => classes.flatMap(({ holdings }: Row) => holdings))
+    .filter(({ symbol, quantity }: Row) => symbol !== "" && !isZero(quantity))
+    .map(({ symbol }: Row) => symbol);
+  let sent = 0;
+  for (const item of await loadPremiums([...new Set<string>([...held, ...notices.map(({ key }: Row) => key)])])) {
+    const notified = notices.find(({ key }: Row) => key === item.key)?.side ?? null;
+    const { side, message } = premiumNoticeFor(item, notified);
+    if (side === notified) continue;
+    const delivered = message === null ? 0 : await push(devices, message, signingKey);
+    sent += delivered;
+    if (message !== null && delivered === 0) continue; // 보내지 못했으면 다음 확인 때 다시 보낸다
+    if (side === null) await remove("pia_premium_notices", { user_id: `eq.${userId}`, key: `eq.${item.key}` });
+    else await upsert("pia_premium_notices", [{ user_id: userId, key: item.key, side }]);
+  }
+  return sent;
+}
+
+/** 평균보다 얼마나 비싼지. 확인하지 못했거나 기록이 모자란 것은 빠진다. */
+async function loadPremiums(keys: string[]) {
+  const funds = await fetchWatchedFunds(keys.filter((key) => key !== GOLD_KEY && !isGold(key)));
+  const items: Row[] = [];
+  if (keys.some((key) => key === GOLD_KEY || isGold(key)) || funds.some(({ kind }: Row) => kind === "gold")) {
+    try {
+      items.push({ key: GOLD_KEY, name: "국내 금", excess: goldExcess(await Promise.all(GOLD_URLS.map(loadChart))) });
+    } catch (failure) {
+      console.error(failure); // 금을 확인하지 못해도 채권은 확인한다
+    }
+  }
+  const bonds = funds.filter(({ kind }: Row) => kind === "bond");
+  if (bonds.length === 0) return items;
+  await upsert("pia_deviations", bonds.map((fund: Row) => ({ symbol: fund.symbol, date: fund.date, pct: deviationPct(fund) })));
+  const history = await select("pia_deviations", {
+    select: "symbol,date,pct::text",
+    symbol: `in.(${bonds.map(({ symbol }: Row) => symbol)})`,
+    date: `gte.${historyFrom(koreanDate(new Date()))}`,
+    order: "date.desc",
+  });
+  for (const fund of bonds) {
+    const excess = bondExcess(fund, history.filter(({ symbol }: Row) => symbol === fund.symbol));
+    if (excess !== null) items.push({ key: fund.symbol, name: fund.name, excess });
+  }
+  return items;
 }
 
 async function remindRebuys(rebuys: Row[], devices: Row[], signingKey: object) {

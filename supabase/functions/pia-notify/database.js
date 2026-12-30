@@ -10,13 +10,15 @@ const TIMEOUT_MS = 10_000;
 
 export const select = (table, query) => request("GET", table, query);
 export const insert = (table, rows) => request("POST", table, {}, rows);
+/** 기본 키가 같은 행이 있으면 새 값으로 바꾼다. */
+export const upsert = (table, rows) => request("POST", table, {}, rows, "resolution=merge-duplicates,return=minimal");
 export const update = (table, query, patch) => request("PATCH", table, query, patch);
 export const remove = (table, query) => request("DELETE", table, query);
 export const rpc = (name, args) => request("POST", `rpc/${name}`, {}, args);
 
-function request(method, table, query, body) {
+function request(method, table, query, body, prefer = "return=minimal") {
   const url = `${Deno.env.get("SUPABASE_URL")}/rest/v1/${table}?${new URLSearchParams(query)}`;
-  const headers = { ...credentials(), "Content-Type": "application/json", Prefer: "return=minimal" };
+  const headers = { ...credentials(), "Content-Type": "application/json", Prefer: prefer };
   return retryEarlyToken(async () => {
     const response = await fetch(url, {
       method,

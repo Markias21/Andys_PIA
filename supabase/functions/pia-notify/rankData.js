@@ -16,10 +16,14 @@ export const REFERENCES = {
   bond10: ["471230"], // KODEX 국고채10년액티브. 분배금이 12월 중순에 나와 월말 전에 반영된다
 };
 
+export const YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart";
+// 야후는 브라우저의 긴 User-Agent 를 흉내 내면 429 로 거부하고, 이 값은 받아 준다.
+export const YAHOO_HEADERS = { "User-Agent": "Mozilla/5.0" };
+
 const GROWTH_SCALE = 12;
 const LAST_DAYS = 7; // 월말의 연휴를 감안해, 그달의 마지막 거래일이 이 안에 있어야 다 받은 것으로 본다
 
-export const chartUrl = (code) => `https://query1.finance.yahoo.com/v8/finance/chart/${code}.KS?range=3y&interval=1d&events=div`;
+export const chartUrl = (code) => `${YAHOO_CHART}/${code}.KS?range=3y&interval=1d&events=div`;
 
 /** @returns {{closes: [string, string][], dividends: [string, string][]}} 한국 날짜와 금액 */
 export function parseChart(payload) {

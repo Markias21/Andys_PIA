@@ -9,8 +9,11 @@ import {
   isDomesticFund,
   isGold,
   isUntaxed,
+  navUrl,
   parseChart,
+  parseFundKind,
   parseFundTax,
+  parseNav,
   parsePage,
   parseQuote,
   parseRate,
@@ -22,8 +25,8 @@ import {
   searchUrl,
 } from "./naver.js";
 
-// 네이버는 사람이 쓰는 브라우저를 기대한다. 기본 UA 로는 403 이 온다. 순위를 정할 때 쓰는 야후도 같다.
-export const BROWSER_HEADERS = {
+// 네이버는 사람이 쓰는 브라우저를 기대한다. 기본 UA 로는 403 이 온다.
+const BROWSER_HEADERS = {
   "User-Agent":
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
   Accept: "application/json",
@@ -56,6 +59,19 @@ async function loadTaxedness(symbol, payload) {
   if (!isDomesticFund(symbol, payload)) return null;
   // 과세 여부를 받지 못해도 시세는 돌려준다.
   return load(fundUrl(symbol)).then(parseFundTax, () => null);
+}
+
+/** 국내 ETF 의 종류와 지금의 가격, NAV. ETF 가 아니거나 지켜보지 않을 종목, 가져오지 못한 종목은 빠진다. */
+export async function fetchWatchedFunds(symbols) {
+  const funds = await settleAll(symbols, async (symbol) => {
+    const basic = await load(quoteUrl(symbol));
+    const kind = isDomesticFund(symbol, basic) ? parseFundKind(await load(fundUrl(symbol))) : null;
+    if (kind !== "bond") return { symbol, kind };
+    const { name, price, traded_at } = parseQuote(symbol, basic);
+    if (traded_at === null) throw new Error(`거래 시각이 없습니다: ${symbol}`);
+    return { symbol, kind, name, price, date: traded_at.slice(0, 10), nav: parseNav(await load(navUrl(symbol))) };
+  });
+  return funds.filter(({ kind }) => kind !== null);
 }
 
 /** 가져오지 못한 통화는 빠진다. */
