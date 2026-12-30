@@ -5,8 +5,10 @@ import { test } from "node:test";
 
 import { addDays } from "../public/core/dates.js";
 import { dec } from "../public/core/decimal.js";
-import { bondExcess, deviationPct, goldExcess, premiumNoticeFor } from "../supabase/functions/pia-notify/premium.js";
+import { premiumState } from "../public/core/premium.js";
+import { premiumNoticeFor } from "../supabase/functions/pia-notify/premiumNotice.js";
 import { parseFundKind, parseNav } from "../supabase/functions/pia-quotes/naver.js";
+import { bondExcess, deviationPct, goldExcess } from "../supabase/functions/pia-quotes/premium.js";
 
 const FIRST = "2026-09-01";
 const dayAt = (index) => addDays(FIRST, index);
@@ -47,34 +49,43 @@ test("시세가 모자라거나 오래되었거나 읽을 수 없으면 추정�
 });
 
 test("채권은 괴리율을 지난 평균과 비교하고, 오늘의 기록은 평균에서 뺀다", () => {
-  const fund = { date: dayAt(30), price: "10150", nav: "10000" };
-  assert.equal(Number(deviationPct(fund)), 1.5);
+  const pct = deviationPct({ price: "10150", nav: "10000" });
+  assert.equal(Number(pct), 1.5);
+  const fund = { date: dayAt(30), pct };
   const history = Array.from({ length: 31 }, (_, index) => ({ date: dayAt(30 - index), pct: index === 0 ? "1.5" : "0.2" }));
   assert.equal(Number(bondExcess(fund, history)), 1.3);
   assert.equal(bondExcess(fund, history.slice(0, 20)), null); // 오늘을 빼면 19일뿐이다
 });
 
-const gold = (excess) => ({ key: "gold", name: "국내 금", excess: dec(excess) });
+const gold = (excess) => ({ kind: "gold", name: "국내 금", excess: dec(excess) });
+const bond = (excess) => ({ kind: "bond", name: "KODEX 국고채10년액티브", excess: dec(excess) });
 
-test("1% 이상 벗어나면 한 번 알리고, 평균에 닿을 때까지 되풀이하지 않는다", () => {
-  assert.deepEqual(premiumNoticeFor(gold("0.99"), null), { side: null, message: null });
-  const first = premiumNoticeFor(gold("1"), null);
+test("금은 10% 이상 비쌀 때 한 번 알리고, 평균에 닿으면 되돌리라고 알린다", () => {
+  assert.deepEqual(premiumNoticeFor(gold("9.99"), null), { side: null, message: null });
+  const first = premiumNoticeFor(gold("10"), null);
   assert.equal(first.side, "high");
   assert.match(first.message.title, /국내 금 가격이 평소보다 비쌉니다/);
-  assert.match(first.message.body, /1\.0% 높습니다/);
+  assert.match(first.message.body, /10\.0% 높습니다\.\n국내 금의 일부를 해외 금 ETF/);
   assert.deepEqual(premiumNoticeFor(gold("0.1"), "high"), { side: "high", message: null });
   const back = premiumNoticeFor(gold("-0.1"), "high");
   assert.equal(back.side, null);
-  assert.match(back.message.body, /다시 살 때/);
+  assert.match(back.message.body, /국내 금으로 되돌릴 때/);
 });
 
-test("싸졌을 때도 알리고, 싼 값에서 돌아온 것은 알리지 않는다", () => {
-  const bond = { key: "471230", name: "KODEX 국고채10년액티브", excess: dec("-1.25") };
-  const low = premiumNoticeFor(bond, null);
+test("채권은 1%p 벗어나면 알리고, 쌌다가 돌아온 것은 알리지 않는다", () => {
+  assert.equal(premiumNoticeFor(bond("1"), null).side, "high");
+  const low = premiumNoticeFor(bond("-1.25"), null);
   assert.equal(low.side, "low");
   assert.match(low.message.body, /1\.3%p 낮습니다/);
-  assert.deepEqual(premiumNoticeFor(gold("0"), "low"), { side: null, message: null });
-  assert.equal(premiumNoticeFor(gold("-2"), "high").side, "low");
+  assert.deepEqual(premiumNoticeFor(bond("-0.2"), "low"), { side: "low", message: null });
+  assert.deepEqual(premiumNoticeFor(bond("0"), "low"), { side: null, message: null });
+  assert.equal(premiumNoticeFor(bond("-2"), "high").side, "low");
+});
+
+test("화면에는 금이 3% 이상 비싸면 주의로 보여준다", () => {
+  const states = { "2.9": [null, "ok"], 3: ["high", "caution"], 10: ["high", "warning"], "-3": ["low", "caution"] };
+  for (const [excess, [side, level]] of Object.entries(states)) assert.deepEqual(premiumState("gold", dec(excess)), { side, level }, excess);
+  assert.deepEqual(premiumState("bond", dec("-0.05")), { side: null, level: "ok" });
 });
 
 test("네이버 응답으로 국내 금과 국내 채권 ETF 만 고른다", () => {

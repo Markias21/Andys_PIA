@@ -10,7 +10,7 @@ import { dec } from "./core/decimal.js";
 import { ApiError } from "./core/errors.js";
 import { buildSnapshot } from "./core/snapshot.js";
 import { normalizeAccount, normalizeHolding, normalizeInvestment } from "./core/validate.js";
-import { fetchQuotes, fetchRates, searchAssets } from "./quotes.js";
+import { fetchPremiums, fetchQuotes, fetchRates, searchAssets } from "./quotes.js";
 import { currentUser, insert, remove, rpc, select, signIn, signOut, update } from "./supabase.js";
 
 const byId = (id) => ({ id: `eq.${id}` });
@@ -20,6 +20,7 @@ export const api = {
   signIn,
   signOut,
   searchAssets,
+  loadPremiums: fetchPremiums,
 
   async loadSnapshot() {
     // NUMERIC 을 JSON 숫자로 받으면 부동소수점을 거치므로 문자열로 바꿔 받는다.

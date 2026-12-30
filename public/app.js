@@ -50,7 +50,7 @@ const ROUTES = [
   },
   { path: /^investments$/, view: () => investmentListView(snapshot, notifications()) },
   { path: /^investments\/new$/, view: () => investmentForm(null), isForm: true },
-  { path: /^investments\/(\d+)$/, view: (id) => investmentDetailView(investmentOf(id)) },
+  { path: /^investments\/(\d+)$/, view: (id) => investmentDetailView(investmentOf(id), api.loadPremiums) },
   { path: /^investments\/(\d+)\/edit$/, view: (id) => investmentForm(investmentOf(id)), isForm: true },
   {
     path: /^investments\/(\d+)\/items$/,

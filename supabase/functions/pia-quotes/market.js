@@ -2,6 +2,7 @@
  * 네이버 증권에서 시세와 환율을 받아 온다. 시세 함수(pia-quotes)와 알림 함수(pia-notify)가 함께 쓴다.
  */
 
+import { GOLD_REFERENCE } from "../../../public/core/premium.js";
 import {
   chartUrl,
   fundUrl,
@@ -24,6 +25,8 @@ import {
   rateUrl,
   searchUrl,
 } from "./naver.js";
+import { GOLD_URLS, deviationPct, goldExcess } from "./premium.js";
+import { YAHOO_HEADERS } from "./yahoo.js";
 
 // 네이버는 사람이 쓰는 브라우저를 기대한다. 기본 UA 로는 403 이 온다.
 const BROWSER_HEADERS = {
@@ -61,18 +64,40 @@ async function loadTaxedness(symbol, payload) {
   return load(fundUrl(symbol)).then(parseFundTax, () => null);
 }
 
-/** 국내 ETF 의 종류와 지금의 가격, NAV. ETF 가 아니거나 지켜보지 않을 종목, 가져오지 못한 종목은 빠진다. */
-export async function fetchWatchedFunds(symbols) {
-  const funds = await settleAll(symbols, async (symbol) => {
+/**
+ * 국내 금이 평소보다 몇 % 비싼지와, 국내 채권 ETF 의 지금 괴리율. 다른 종목과 가져오지 못한 채권은 빠진다.
+ * 국내 금은 종목이 여럿이어도 하나이고, 확인하지 못했으면 excess 가 null 이다.
+ * @returns {Promise<{gold: {excess: import("../../../public/core/decimal.js").Dec | null} | null,
+ *                    bonds: {symbol: string, name: string, date: string, pct: import("../../../public/core/decimal.js").Dec}[]}>}
+ */
+export async function fetchPremiums(symbols) {
+  const funds = await settleAll(symbols.filter((symbol) => !isGold(symbol)), async (symbol) => {
     const basic = await load(quoteUrl(symbol));
     const kind = isDomesticFund(symbol, basic) ? parseFundKind(await load(fundUrl(symbol))) : null;
-    if (kind !== "bond") return { symbol, kind };
+    if (kind !== "bond") return { kind };
     const { name, price, traded_at } = parseQuote(symbol, basic);
     if (traded_at === null) throw new Error(`거래 시각이 없습니다: ${symbol}`);
-    return { symbol, kind, name, price, date: traded_at.slice(0, 10), nav: parseNav(await load(navUrl(symbol))) };
+    const pct = deviationPct({ price, nav: parseNav(await load(navUrl(symbol))) });
+    return { kind, symbol, name, date: traded_at.slice(0, 10), pct };
   });
-  return funds.filter(({ kind }) => kind !== null);
+  const hasGold = symbols.some((symbol) => isGold(symbol) || symbol === GOLD_REFERENCE) || funds.some(({ kind }) => kind === "gold");
+  return {
+    gold: hasGold ? { excess: await loadGoldExcess() } : null,
+    bonds: funds.filter(({ kind }) => kind === "bond").map(({ symbol, name, date, pct }) => ({ symbol, name, date, pct })),
+  };
 }
+
+/** 금을 확인하지 못해도 채권은 돌려준다. */
+async function loadGoldExcess() {
+  try {
+    return goldExcess(await Promise.all(GOLD_URLS.map(loadYahoo)));
+  } catch (failure) {
+    console.error(failure);
+    return null;
+  }
+}
+
+export const loadYahoo = (url) => load(url, YAHOO_HEADERS);
 
 /** 가져오지 못한 통화는 빠진다. */
 export function fetchRates(currencies) {
@@ -121,12 +146,12 @@ async function settleAll(keys, loadOne) {
   return settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
 }
 
-async function load(url) {
+async function load(url, headers = BROWSER_HEADERS) {
   const hit = cache.get(url);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return JSON.parse(hit.value);
 
   const response = await fetch(url, {
-    headers: BROWSER_HEADERS,
+    headers,
     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`시세 제공처가 응답하지 않았습니다. (${response.status})`);

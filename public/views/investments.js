@@ -4,7 +4,8 @@ import { donut, gapBar, legend } from "../chart.js";
 import { labelOf } from "../core/currency.js";
 import { ZERO, abs, compare, isZero } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
-import { RANK_ROLES, rankLabel } from "../core/ranking.js";
+import { GOLD_REFERENCE, premiumState } from "../core/premium.js";
+import { RANK_ROLES, guessRankRole, rankLabel } from "../core/ranking.js";
 import { OVERSEAS } from "../core/taxRules.js";
 import {
   backLink,
@@ -72,7 +73,8 @@ function describe({ kind, classes, accounts }) {
   return classes.map((item) => `${item.name} ${Number(item.targetRatio)}%`).join(" · ");
 }
 
-export function investmentDetailView(investment) {
+/** @param {(symbols: string[]) => Promise<object>} loadPremiums 금과 채권의 지금 가격이 평소보다 비싼지 받아 온다 */
+export function investmentDetailView(investment, loadPremiums) {
   const base = `#/investments/${investment.id}`;
   return el(
     "div",
@@ -83,12 +85,12 @@ export function investmentDetailView(investment) {
     el(
       "div",
       { class: "stack" },
-      details(investment, base),
+      details(investment, base, loadPremiums),
     ),
   );
 }
 
-function details(investment, base) {
+function details(investment, base, loadPremiums) {
   if (investment.accounts.length === 0) {
     return emptyState(
       "등록한 계좌가 없습니다",
@@ -111,6 +113,7 @@ function details(investment, base) {
     ratioCard(investment),
     cashCard(investment, accounts),
     itemsCard(investment, accounts, base),
+    premiumCard(investment, loadPremiums),
     planCard(investment, accounts, base),
   ];
 }
@@ -174,6 +177,45 @@ function rankCard({ rank: { shiftPct, ranking }, classes }) {
         cells: [`${label}${placeOf(code)}`, ...periods.map((months) => `${Number(ranking.details[code].returns[months]).toFixed(1)}%`), Number(ranking.details[code].score).toFixed(1)],
       })),
       "자산별 최근 수익률과 점수",
+    ),
+  );
+}
+
+/** 시세를 받는 동안 다른 카드는 먼저 보이게 한다. 금이나 국내 채권 ETF 가 없으면 카드를 없앤다. */
+function premiumCard({ classes }, loadPremiums) {
+  const symbols = new Set(classes.flatMap(({ holdings }) => holdings.map(({ symbol }) => symbol)).filter((symbol) => symbol !== ""));
+  // 금을 아직 사지 않았거나 해외 금으로 바꿔 두었을 때도 국내 금값을 볼 수 있어야 한다.
+  if (classes.some(({ name, rankRole }) => (rankRole ?? guessRankRole(name)) === "gold")) symbols.add(GOLD_REFERENCE);
+  if (symbols.size === 0) return null;
+
+  const body = el("div", {}, el("p", { class: "hint", text: "시세를 확인하고 있습니다." }));
+  const section = card(titleWithHelp("금과 채권의 가격", "금과 채권의 가격"), body);
+  loadPremiums([...symbols]).then(
+    ({ gold, bonds }) => {
+      const rows = [gold && premiumRow("국내 금", "gold", gold.excess), ...bonds.map(({ name, pct }) => premiumRow(name, "bond", pct))].filter(Boolean);
+      if (rows.length === 0) section.remove();
+      else body.replaceChildren(...rows);
+    },
+    () => body.replaceChildren(el("p", { class: "hint", text: "지금 가격을 확인하지 못했습니다. 잠시 뒤 다시 열어 주세요." })),
+  );
+  return section;
+}
+
+const PREMIUM_BASIS = { gold: "국제 금값 대비, 평소와의 차이", bond: "괴리율" };
+const SIDE_TEXT = { high: "비쌈", low: "쌈" };
+
+function premiumRow(name, kind, pct) {
+  const { side, level } = pct === null ? { side: null, level: "unknown" } : premiumState(kind, pct);
+  const value = pct === null ? "확인하지 못함" : `${Number(pct) > 0 ? "+" : ""}${Number(pct).toFixed(kind === "gold" ? 1 : 2)}%`;
+  return el(
+    "div",
+    { class: "row" },
+    el("span", { class: "row__name" }, name, el("span", { class: "row__meta", text: PREMIUM_BASIS[kind] })),
+    el(
+      "span",
+      { class: "row__value" },
+      value,
+      level !== "unknown" && el("span", { class: "row__badge" }, el("span", { class: `badge badge--${level}`, text: side === null ? "평소 수준" : SIDE_TEXT[side] })),
     ),
   );
 }

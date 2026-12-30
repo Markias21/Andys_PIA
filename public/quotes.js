@@ -55,6 +55,18 @@ export async function fetchRates(currencies) {
 }
 
 /**
+ * 국내 금이 평소보다 몇 % 비싼지와 국내 채권 ETF 의 지금 괴리율(%). 금을 확인하지 못했으면 excess 가 null 이다.
+ * @returns {Promise<{gold: {excess: import("./core/decimal.js").Dec | null} | null, bonds: {symbol, name, pct}[]}>}
+ */
+export async function fetchPremiums(symbols) {
+  const { gold, bonds } = await callQuotes({ premiums: symbols.join(",") });
+  return {
+    gold: gold && { excess: gold.excess === null ? null : dec(gold.excess) },
+    bonds: bonds.map(({ symbol, name, pct }) => ({ symbol, name, pct: dec(pct) })),
+  };
+}
+
+/**
  * 종목별 지난 종가. 날짜는 "2026-12-26" 형식이고 양 끝을 포함한다. 장이 열리지 않은 날은 없다.
  * @returns {Promise<Map<string, [string, import("./core/decimal.js").Dec][]>>} 종목 코드 → [날짜, 종가], 날짜순
  */

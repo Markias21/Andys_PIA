@@ -15,9 +15,10 @@
  *   GET ?rates=USD,JPY          → { rates: [{currency, price, unit, quoted_at}] }
  *   GET ?closes=005930&from=2026-12-01&to=2026-12-26  → { closes: [{symbol, days: [[날짜, 종가]]}] }
  *   GET ?past_rates=USD&from=…&to=…                   → { rates: [{currency, unit, days: [[날짜, 환율]]}] }
+ *   GET ?premiums=411060,471230  → { gold: {excess} | null, bonds: [{symbol, name, date, pct}] }
  */
 
-import { fetchCloses, fetchPastRates, fetchQuotes, fetchRates, searchAssets } from "./market.js";
+import { fetchCloses, fetchPastRates, fetchPremiums, fetchQuotes, fetchRates, searchAssets } from "./market.js";
 import { isCurrency, isDate, isSymbol } from "./naver.js";
 import { signedInUser } from "./session.js";
 
@@ -50,6 +51,9 @@ Deno.serve(async (request) => {
     const currencies = list(params.get("rates"), isCurrency);
     if (currencies.length > 0) return ok({ rates: await fetchRates(currencies) });
 
+    const premiumSymbols = list(params.get("premiums"), isSymbol);
+    if (premiumSymbols.length > 0) return ok(await fetchPremiums(premiumSymbols));
+
     const [from, to] = [params.get("from"), params.get("to")];
     if (isDate(from) && isDate(to)) {
       const pastSymbols = list(params.get("closes"), isSymbol);
@@ -59,7 +63,7 @@ Deno.serve(async (request) => {
       if (pastCurrencies.length > 0) return ok({ rates: await fetchPastRates(pastCurrencies, from, to) });
     }
 
-    return fail(400, "search, symbols, rates 중 하나나, 기간과 함께 closes, past_rates 중 하나가 필요합니다.");
+    return fail(400, "search, symbols, rates, premiums 중 하나나, 기간과 함께 closes, past_rates 중 하나가 필요합니다.");
   } catch (failure) {
     return fail(502, failure instanceof Error ? failure.message : "시세를 가져오지 못했습니다.");
   }

@@ -12,15 +12,16 @@
 import { ratePerUnit } from "../../../public/core/currency.js";
 import { koreanDate, lastMonth } from "../../../public/core/dates.js";
 import { isZero } from "../../../public/core/decimal.js";
+import { GOLD_REFERENCE } from "../../../public/core/premium.js";
 import { buildSnapshot, symbolsOf } from "../../../public/core/snapshot.js";
 import { rankMonths } from "../../../public/core/ranking.js";
-import { fetchQuotes, fetchRates, fetchWatchedFunds } from "../pia-quotes/market.js";
-import { isGold } from "../pia-quotes/naver.js";
+import { fetchPremiums, fetchQuotes, fetchRates, loadYahoo } from "../pia-quotes/market.js";
+import { bondExcess, historyFrom } from "../pia-quotes/premium.js";
 import { signedInUser } from "../pia-quotes/session.js";
 import { insert, remove, rpc, select, update, upsert } from "./database.js";
 import { noticeFor, rebuyNoticeFor } from "./notice.js";
-import { GOLD_KEY, GOLD_URLS, bondExcess, deviationPct, goldExcess, historyFrom, premiumNoticeFor } from "./premium.js";
-import { REFERENCES, YAHOO_HEADERS, chartUrl, combineGrowths, monthlyGrowths, parseChart } from "./rankData.js";
+import { premiumNoticeFor } from "./premiumNotice.js";
+import { REFERENCES, chartUrl, combineGrowths, monthlyGrowths, parseChart } from "./rankData.js";
 import { buildPush, createSigningKey, isPushEndpoint, publicKeyOf } from "./webpush.js";
 
 const CORS = {
@@ -31,7 +32,7 @@ const CORS = {
 
 const CONTACT = "https://github.com/Markias21/Andys_PIA"; // 푸시 서비스가 문제를 알릴 때 쓰는 주소
 const PUSH_TIMEOUT_MS = 10_000;
-const CHART_TIMEOUT_MS = 10_000;
+const GOLD_KEY = "gold"; // 국내 금은 종목이 달라도 웃돈이 같으므로 하나로 알린다
 const GONE = new Set([404, 410]); // 사용자가 알림을 끄거나 앱을 지워 없어진 구독
 const TEST_MESSAGE = {
   title: "Andys PIA",
@@ -105,18 +106,12 @@ async function loadRankings() {
   if (saved.length > 0) return saved;
 
   const codes = Object.values(REFERENCES).flat();
-  const growths = await Promise.all(codes.map(async (code) => [code, monthlyGrowths(parseChart(await loadChart(chartUrl(code))), month)] as const));
+  const growths = await Promise.all(codes.map(async (code) => [code, monthlyGrowths(parseChart(await loadYahoo(chartUrl(code))), month)] as const));
   const combined = combineGrowths(new Map(growths));
   const ranking = rankMonths(combined.months, combined.growths).at(-1);
   if (ranking?.month !== month) throw new Error("순위를 정할 만큼 시세가 쌓이지 않았습니다.");
   await insert("pia_rankings", [ranking]);
   return [ranking];
-}
-
-async function loadChart(url: string) {
-  const response = await fetch(url, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(CHART_TIMEOUT_MS) });
-  if (!response.ok) throw new Error(`야후 시세를 받지 못했습니다. (${url}, ${response.status})`);
-  return response.json();
 }
 
 async function checkUser(userId: string, accounts: Row[], devices: Row[], rankings: Row[], signingKey: object) {
@@ -172,27 +167,19 @@ async function remindPremiums(userId: string, investments: Row[], devices: Row[]
 
 /** 평균보다 얼마나 비싼지. 확인하지 못했거나 기록이 모자란 것은 빠진다. */
 async function loadPremiums(keys: string[]) {
-  const funds = await fetchWatchedFunds(keys.filter((key) => key !== GOLD_KEY && !isGold(key)));
-  const items: Row[] = [];
-  if (keys.some((key) => key === GOLD_KEY || isGold(key)) || funds.some(({ kind }: Row) => kind === "gold")) {
-    try {
-      items.push({ key: GOLD_KEY, name: "국내 금", excess: goldExcess(await Promise.all(GOLD_URLS.map(loadChart))) });
-    } catch (failure) {
-      console.error(failure); // 금을 확인하지 못해도 채권은 확인한다
-    }
-  }
-  const bonds = funds.filter(({ kind }: Row) => kind === "bond");
+  const { gold, bonds } = await fetchPremiums(keys.map((key) => (key === GOLD_KEY ? GOLD_REFERENCE : key)));
+  const items: Row[] = gold?.excess ? [{ key: GOLD_KEY, kind: "gold", name: "국내 금", excess: gold.excess }] : [];
   if (bonds.length === 0) return items;
-  await upsert("pia_deviations", bonds.map((fund: Row) => ({ symbol: fund.symbol, date: fund.date, pct: deviationPct(fund) })));
+  await upsert("pia_deviations", bonds.map(({ symbol, date, pct }: Row) => ({ symbol, date, pct })));
   const history = await select("pia_deviations", {
     select: "symbol,date,pct::text",
     symbol: `in.(${bonds.map(({ symbol }: Row) => symbol)})`,
     date: `gte.${historyFrom(koreanDate(new Date()))}`,
     order: "date.desc",
   });
-  for (const fund of bonds) {
-    const excess = bondExcess(fund, history.filter(({ symbol }: Row) => symbol === fund.symbol));
-    if (excess !== null) items.push({ key: fund.symbol, name: fund.name, excess });
+  for (const bond of bonds) {
+    const excess = bondExcess(bond, history.filter(({ symbol }: Row) => symbol === bond.symbol));
+    if (excess !== null) items.push({ key: bond.symbol, kind: "bond", name: bond.name, excess });
   }
   return items;
 }

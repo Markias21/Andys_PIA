@@ -8,6 +8,7 @@
 import { addDays, koreanDate } from "../../../public/core/dates.js";
 import { add, divide, sum } from "../../../public/core/decimal.js";
 import { RANK_ROLES } from "../../../public/core/ranking.js";
+import { YAHOO_CHART } from "../pia-quotes/yahoo.js";
 
 /** 자산마다 기준으로 삼는 ETF. 여러 개면 수익률을 똑같이 나누어 평균한다. 주식은 백테스트처럼 환노출과 환헤지가 절반씩이다. */
 export const REFERENCES = {
@@ -15,10 +16,6 @@ export const REFERENCES = {
   gold: ["411060"], // ACE KRX금현물
   bond10: ["471230"], // KODEX 국고채10년액티브. 분배금이 12월 중순에 나와 월말 전에 반영된다
 };
-
-export const YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart";
-// 야후는 브라우저의 긴 User-Agent 를 흉내 내면 429 로 거부하고, 이 값은 받아 준다.
-export const YAHOO_HEADERS = { "User-Agent": "Mozilla/5.0" };
 
 const GROWTH_SCALE = 12;
 const LAST_DAYS = 7; // 월말의 연휴를 감안해, 그달의 마지막 거래일이 이 안에 있어야 다 받은 것으로 본다
