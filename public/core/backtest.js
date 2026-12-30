@@ -95,7 +95,7 @@ export function returnPanel(data, { scenario, stock, exposure }) {
  *          withGold 면 금이 내리는 추세일 때 금을 모두 판다.
  *          source 는 주식을 늘릴 때 줄이는 자산이다. even 은 나머지 전부를 비례해서, weak 는 최근 수익률이 낮은 자산부터 줄인다.
  *          kind 가 rank 면 RANKED 의 자산끼리 수익률을 비교해 가장 약한 자산에서 가장 강한 자산으로 up 만큼 옮긴다.
- *          이때 signal 은 return(한 기간) 이거나 vote(여러 기간의 평균) 이고, buffer 만큼 앞서야 순위를 바꾼다.
+ *          이때 signal 은 return(한 기간) 이거나 vote(RANK_PERIODS 의 평균) 이고, buffer 만큼 앞서야 순위를 바꾼다.
  * @typedef {{stock: ArrayLike<number>, isGoldOut?: ArrayLike<number> | null, sources?: (number[] | null)[] | null}
  *           | {strong: ArrayLike<number>, weak: ArrayLike<number>, amount: number}} Tilt
  *          달마다 주식의 목표 비중을 옮길 폭과 금을 팔지, 또는 가장 강한 자산과 약한 자산의 번호(아직 모르면 NO_ASSET)와 옮길 폭.
@@ -107,9 +107,16 @@ const VOTE_MARGIN = 2; // 넷 중 셋이 같은 쪽이거나, 둘이 같은 쪽�
 const CONFIRM_LOOKBACK = 12;
 /** 순위를 비교하는 자산. 단기채와 현금은 거의 움직이지 않아 넣지 않는다. */
 const RANKED = [STOCK, GOLD, ASSETS.indexOf("bond10")];
+/** 순위를 정할 때 보는 기간과 그 기간을 치는 정도. */
+const RANK_PERIODS = [
+  { months: 3, weight: 1 },
+  { months: 6, weight: 1 },
+  { months: 12, weight: 1.5 },
+];
 const NO_ASSET = -1;
 /** 주식을 늘릴 때 약한 순서로 줄이는 자산. 조합에 현금이 있으면 마지막에 줄인다. */
 const SOURCES = [GOLD, ...BONDS];
+const SOURCE_PERIODS = VOTE_LOOKBACKS.map((months) => ({ months, weight: 1 }));
 
 /** 달마다 그달 말까지 lookback 개월의 수익률과 현금 수익률. 기간이 모자라면 NaN 이다. */
 function trailingReturns({ returns, riskFree }, asset, lookback) {
@@ -183,20 +190,22 @@ export function trendReader(panel) {
     return trendsBy(asset, signal === "average", lookback, momentum, isCustom ? { high, low } : null);
   };
 
-  /** 달마다 순위를 정하는 점수. 여러 기간을 볼 때는 길이가 다른 수익률을 12개월의 크기로 맞춰 평균한다. */
-  const scoresOf = (asset, { signal, lookback }) =>
-    signal === "return"
-      ? readingsOf(asset, false, lookback).recent
-      : once(`scores ${asset}`, () => {
-          const all = VOTE_LOOKBACKS.map((months) => ({ recent: readingsOf(asset, false, months).recent, scale: Math.sqrt(MONTHS_PER_YEAR / months) }));
-          return all[0].recent.map((_, t) => all.reduce((sum, { recent, scale }) => sum + recent[t] * scale, 0) / all.length);
-        });
+  /** 달마다 자산의 강한 정도. 길이가 다른 수익률을 12개월의 크기로 맞춰 가중평균한다. */
+  const scoresOf = (asset, periods) =>
+    once(`scores ${asset} ${periods.map(({ months, weight }) => `${months}x${weight}`)}`, () => {
+      const total = periods.reduce((sum, { weight }) => sum + weight, 0);
+      const all = periods.map(({ months, weight }) => ({
+        recent: readingsOf(asset, false, months).recent,
+        share: (weight / total) * Math.sqrt(MONTHS_PER_YEAR / months),
+      }));
+      return all[0].recent.map((_, t) => all.reduce((sum, { recent, share }) => sum + recent[t] * share, 0));
+    });
 
   /** 달마다 가장 강한 자산과 가장 약한 자산. 지금 자산을 buffer 이상 앞설 때만 바꾼다. */
   const ranksOf = (momentum) => {
     const { signal, lookback, every, buffer } = momentum;
     return once(`ranks ${signal === "return" ? lookback : signal} ${every} ${buffer}`, () => {
-      const scores = RANKED.map((asset) => scoresOf(asset, momentum));
+      const scores = RANKED.map((asset) => (signal === "return" ? readingsOf(asset, false, lookback).recent : scoresOf(asset, RANK_PERIODS)));
       const checks = checksOf(every);
       const strong = new Int8Array(checks.length).fill(NO_ASSET);
       const weak = new Int8Array(checks.length).fill(NO_ASSET);
@@ -217,7 +226,7 @@ export function trendReader(panel) {
   /** 주식이 오르는 동안 달마다 약한 자산부터 늘어놓은 순서. 다른 자산이 지금 첫째보다 buffer 이상 약할 때만 바꾼다. */
   const sourcesOf = (momentum) =>
     once(`sources ${momentum.signal} ${momentum.lookback} ${momentum.every} ${momentum.buffer}`, () => {
-      const scores = new Map(SOURCES.map((asset) => [asset, scoresOf(asset, momentum)]));
+      const scores = new Map(SOURCES.map((asset) => [asset, scoresOf(asset, SOURCE_PERIODS)]));
       const checks = checksOf(momentum.every);
       let order = null;
       return Array.from(trendsOf(STOCK, momentum), (trend, t) => {

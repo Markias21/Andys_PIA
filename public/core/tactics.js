@@ -63,7 +63,7 @@ export const MOMENTUM_SOURCES = [
 ];
 /** 강한 자산으로 옮길 때 순위를 정하는 방법. */
 export const RANK_SIGNALS = [
-  { code: "vote", label: "여러 기간의 평균" },
+  { code: "vote", label: "3·6·12개월의 평균" },
   { code: "return", label: "한 기간의 수익률" },
 ];
 /** 탐색에서 거르는 방법. 순위 방식은 기간을 보는 방법과 상관없이 하나로 묶는다. */
@@ -427,7 +427,7 @@ export function evaluateRecent(data, combo, scenario, years) {
 const isPlainVote = ({ signal, withGold, source }) => signal === "vote" && !withGold && source === "even";
 
 /**
- * 두 추세 전략의 설정을 바꿔 가며 계산한 성과. 두 전략 모두 여러 기간(3, 6, 9, 12개월)을 보는 설정만 쓴다.
+ * 두 추세 전략의 설정을 바꿔 가며 계산한 성과. 두 전략 모두 여러 기간을 보는 설정만 쓴다.
  * 주식이 없으면 비교할 설정이 없으므로 groups 가 비어 있다.
  * @param {number | null} years evaluateRecent 와 같다
  * @returns {{base: object, groups: {name: string, main: object, dots: {momentum: object, metrics: object}[]}[]}}

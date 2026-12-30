@@ -130,12 +130,13 @@ test("코스피는 배당을 더하고, 달러 기준에서는 환율로 바꾸�
   assertNear(stockIn("goldStress", "half"), (dollar + 0.1) / 2, 1e-12, "달러 반반");
 });
 
-test("코스피의 결과가 따로 계산한 값과 같다", () => {
+test("코스피와 강한 자산 전략의 결과가 따로 계산한 값과 같다", () => {
   const expected = [
     ["kospi", "off", 0.102, 0.53, -0.261],
     ["kospi", "stock", 0.099, 0.47, -0.322],
     ["half", "off", 0.097, 0.66, -0.186],
-    ["half", "rank", 0.107, 0.73, -0.191],
+    ["half", "rank", 0.107, 0.71, -0.191],
+    ["sp", "rank", 0.103, 0.82, -0.135],
   ];
   for (const [stock, kind, cagr, sharpe, mdd] of expected) {
     const { metrics } = evaluate(DATA, { ...DEFAULT_COMBO, stock, momentum: { ...DEFAULT_COMBO.momentum, kind } }, "krw");
@@ -251,6 +252,15 @@ test("금도 추세를 따르면 내리는 동안 금을 팔아 두 채권에 �
   };
   assert.deepEqual(targets([0.6, 0.1, 0.2, 0.1, 0]), [0.6, 0, 0.266667, 0.133333, 0]);
   assert.deepEqual(targets([0.6, 0.4, 0, 0, 0]), [0.6, 0, 0, 0, 0.4]);
+});
+
+test("순위 점수는 3, 6, 12개월의 수익률을 12개월의 크기로 맞추고 12개월을 1.5배로 친다", () => {
+  // 주식은 마지막 달에만, 금은 첫 달에만 오른다. 금이 주식의 (2 + √2 + 1.5) / 1.5 = 3.28배보다 많이 올라야 1위다.
+  const strongest = (gold) => {
+    const months = Array.from({ length: 12 }, (_, t) => [t === 11 ? 0.01 : 0, t === 0 ? gold : 0, 0, 0, 0]);
+    return momentumTilt(tiny(months), { ...MOMENTUM, kind: "rank", signal: "vote", up: 0.2 }).strong.at(-1);
+  };
+  assert.deepEqual([strongest(0.032), strongest(0.034)], [0, 1]); // 0 주식, 1 금
 });
 
 test("순위 방식은 가장 약한 자산에서 가장 강한 자산으로 옮기고, 정한 차이만큼 앞설 때만 순위를 바꾼다", () => {
