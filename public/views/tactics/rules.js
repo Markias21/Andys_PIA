@@ -20,6 +20,7 @@ import {
 import { plotLegend, scatterPlot } from "../../plots.js";
 import { card, el, help } from "../../ui.js";
 import { mixesCard } from "./mixes.js";
+import { notesCard } from "./notes.js";
 import { dataTable, rate, ratio, scenarioPicker, segmented, small } from "./shared.js";
 
 const FORMATS = { sharpe: ratio, cagr: rate, mdd: (value) => rate(value, 1) };
@@ -72,6 +73,7 @@ export function rulesScreen(data, tools) {
       el("p", { class: "hint" }, "비중과 지금 규칙은 ", el("a", { class: "text-link", href: "#/tactics/calc", text: "계산기" }), "에서 바꿉니다."),
     ),
     body,
+    notesCard(),
   ];
 }
 

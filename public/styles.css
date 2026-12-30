@@ -1014,6 +1014,21 @@ select {
 .more {
   margin: 14px 0;
 }
+
+/* 시험해 본 방법의 메모 */
+.note__result {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.note__table {
+  margin: 16px 0 4px;
+  font-size: 14px;
+}
+
 .combo-name,
 .metric-name {
   display: flex;
