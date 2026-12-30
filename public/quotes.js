@@ -8,11 +8,12 @@
 
 import { BASE_CURRENCY, ratePerUnit } from "./core/currency.js";
 import { dec } from "./core/decimal.js";
+import { GOLD_SYMBOL } from "./core/premium.js";
 import { callFunction } from "./supabase.js";
 
 /** 네이버 종목 검색에는 금현물이 나오지 않아 직접 더한다. 수량 1 은 1g 이다. */
 const GOLD_ASSETS = [
-  { symbol: "M04020000", name: "금 99.99 (1g)", market: "KRX 금시장", nation: "대한민국" },
+  { symbol: GOLD_SYMBOL, name: "금 99.99 (1g)", market: "KRX 금시장", nation: "대한민국" },
 ];
 
 const callQuotes = (query) => callFunction("pia-quotes", { query });
@@ -55,13 +56,13 @@ export async function fetchRates(currencies) {
 }
 
 /**
- * 국내 금이 평소보다 몇 % 비싼지와 국내 채권 ETF 의 지금 괴리율(%). 금을 확인하지 못했으면 excess 가 null 이다.
- * @returns {Promise<{gold: {excess: import("./core/decimal.js").Dec | null} | null, bonds: {symbol, name, pct}[]}>}
+ * 국내 금이 국제 금값보다 몇 % 비싼지와 국내 채권 ETF 의 지금 괴리율(%). 금을 확인하지 못했으면 pct 가 null 이다.
+ * @returns {Promise<{gold: {pct: import("./core/decimal.js").Dec | null} | null, bonds: {symbol, name, pct}[]}>}
  */
 export async function fetchPremiums(symbols) {
   const { gold, bonds } = await callQuotes({ premiums: symbols.join(",") });
   return {
-    gold: gold && { excess: gold.excess === null ? null : dec(gold.excess) },
+    gold: gold && { pct: gold.pct === null ? null : dec(gold.pct) },
     bonds: bonds.map(({ symbol, name, pct }) => ({ symbol, name, pct: dec(pct) })),
   };
 }

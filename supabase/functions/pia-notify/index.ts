@@ -12,7 +12,7 @@
 import { ratePerUnit } from "../../../public/core/currency.js";
 import { koreanDate, lastMonth } from "../../../public/core/dates.js";
 import { isZero } from "../../../public/core/decimal.js";
-import { GOLD_REFERENCE } from "../../../public/core/premium.js";
+import { GOLD_SYMBOL } from "../../../public/core/premium.js";
 import { buildSnapshot, symbolsOf } from "../../../public/core/snapshot.js";
 import { rankMonths } from "../../../public/core/ranking.js";
 import { fetchPremiums, fetchQuotes, fetchRates, loadYahoo } from "../pia-quotes/market.js";
@@ -144,7 +144,7 @@ async function checkUser(userId: string, accounts: Row[], devices: Row[], rankin
   return sent + (await remindPremiums(userId, snapshot.investments, devices, signingKey).catch((failure) => (console.error(failure), 0)));
 }
 
-/** 금과 국내 채권 ETF 가 평소보다 비싸거나 싸지면 알린다. 팔아서 더는 없는 종목도, 비싸다고 알렸다면 돌아올 때까지 지켜본다. */
+/** 금과 국내 채권 ETF 가 제값보다 비싸거나 싸지면 알린다. 팔아서 더는 없는 종목도, 비싸다고 알렸다면 돌아올 때까지 지켜본다. */
 async function remindPremiums(userId: string, investments: Row[], devices: Row[], signingKey: object) {
   const notices = await select("pia_premium_notices", { select: "key,side", user_id: `eq.${userId}` });
   const held = investments
@@ -165,10 +165,10 @@ async function remindPremiums(userId: string, investments: Row[], devices: Row[]
   return sent;
 }
 
-/** 평균보다 얼마나 비싼지. 확인하지 못했거나 기록이 모자란 것은 빠진다. */
+/** 금은 국제 금값보다, 채권은 평균 괴리율보다 얼마나 비싼지. 확인하지 못했거나 기록이 모자란 것은 빠진다. */
 async function loadPremiums(keys: string[]) {
-  const { gold, bonds } = await fetchPremiums(keys.map((key) => (key === GOLD_KEY ? GOLD_REFERENCE : key)));
-  const items: Row[] = gold?.excess ? [{ key: GOLD_KEY, kind: "gold", name: "국내 금", excess: gold.excess }] : [];
+  const { gold, bonds } = await fetchPremiums(keys.map((key) => (key === GOLD_KEY ? GOLD_SYMBOL : key)));
+  const items: Row[] = gold?.pct ? [{ key: GOLD_KEY, kind: "gold", name: "국내 금", excess: gold.pct }] : [];
   if (bonds.length === 0) return items;
   await upsert("pia_deviations", bonds.map(({ symbol, date, pct }: Row) => ({ symbol, date, pct })));
   const history = await select("pia_deviations", {

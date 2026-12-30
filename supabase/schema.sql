@@ -277,7 +277,7 @@ create table if not exists public.pia_deviations (
     pct    numeric not null,
     primary key (symbol, date)
 );
--- 평소보다 비싸거나 싸다고 알린 것. key 는 종목 코드이고, 국내 금은 'gold' 하나로 본다.
+-- 비싸거나 싸다고 알린 것. key 는 종목 코드이고, 국내 금은 'gold' 하나로 본다.
 create table if not exists public.pia_premium_notices (
     user_id uuid not null references auth.users (id) on delete cascade,
     key     text not null,

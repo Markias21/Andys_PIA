@@ -15,7 +15,7 @@
  *   GET ?rates=USD,JPY          → { rates: [{currency, price, unit, quoted_at}] }
  *   GET ?closes=005930&from=2026-12-01&to=2026-12-26  → { closes: [{symbol, days: [[날짜, 종가]]}] }
  *   GET ?past_rates=USD&from=…&to=…                   → { rates: [{currency, unit, days: [[날짜, 환율]]}] }
- *   GET ?premiums=411060,471230  → { gold: {excess} | null, bonds: [{symbol, name, date, pct}] }
+ *   GET ?premiums=411060,471230  → { gold: {pct} | null, bonds: [{symbol, name, date, pct}] }
  */
 
 import { fetchCloses, fetchPastRates, fetchPremiums, fetchQuotes, fetchRates, searchAssets } from "./market.js";

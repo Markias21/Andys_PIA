@@ -1,4 +1,4 @@
-/** 금의 웃돈과 채권 ETF 의 괴리율이 평소와 다른지 가리기. */
+/** 금의 웃돈과 채권 ETF 의 괴리율을 계산하고, 알릴 때인지 가리기. */
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -8,44 +8,36 @@ import { dec } from "../public/core/decimal.js";
 import { premiumState } from "../public/core/premium.js";
 import { premiumNoticeFor } from "../supabase/functions/pia-notify/premiumNotice.js";
 import { parseFundKind, parseNav } from "../supabase/functions/pia-quotes/naver.js";
-import { bondExcess, deviationPct, goldExcess } from "../supabase/functions/pia-quotes/premium.js";
+import { bondExcess, deviationPct, goldPremiumPct } from "../supabase/functions/pia-quotes/premium.js";
 
-const FIRST = "2026-09-01";
-const dayAt = (index) => addDays(FIRST, index);
-const secondsAt = (date, koreanHour) => Date.parse(`${date}T${String(koreanHour).padStart(2, "0")}:00:00+09:00`) / 1000;
-const chart = (bars) => ({ chart: { result: [{ timestamp: bars.map(([at]) => at), indicators: { quote: [{ close: bars.map(([, close]) => close) }] } }] } });
-
-/** 날마다 [시각, 국내 금값] 을 주고, 국제 금값과 환율은 그대로 둔다. */
-function goldCharts(days) {
-  const domestic = days.flatMap((bars, index) => bars.map(([hour, price]) => [secondsAt(dayAt(index), hour), price]));
-  const flat = (price) => chart(domestic.map(([at]) => [at, price]));
-  return [chart(domestic), flat(4000), flat(1400)];
-}
+const dayAt = (index) => addDays("2026-09-01", index);
+const chart = (bars) => ({
+  chart: { result: [{ timestamp: bars.map(([at]) => Date.parse(at) / 1000), indicators: { quote: [{ close: bars.map(([, close]) => close) }] } }] },
+});
 const rounded = (value) => Number(value.toNumber().toFixed(6)); // 나눗셈에서 반올림한 끝자리는 보지 않는다
-const usual = Array.from({ length: 30 }, () => [[14, 20000]]);
 
-test("금은 국제 금값과 견준 비율을 평균과 비교한다", () => {
-  assert.equal(rounded(goldExcess(goldCharts([...usual, [[9, 20600]]]), dayAt(30))), 3);
-  assert.equal(rounded(goldExcess(goldCharts([...usual, [[9, 20600], [14, 19000]]]), dayAt(30))), -5);
+const TRADED_AT = "2026-12-30T15:19:58+09:00";
+const DOLLAR = chart([["2026-12-30T15:15:00+09:00", 1400]]);
+const premiumOf = (price, gold, dollar = DOLLAR, traded_at = TRADED_AT) => rounded(goldPremiumPct({ price, traded_at }, [chart(gold), dollar]));
+
+test("금은 온스당 달러인 국제 금값을 1g 당 원화로 바꾸어 비교한다", () => {
+  const gold = [["2026-12-30T15:15:00+09:00", 3110.34768]]; // 1g 에 100달러, 14만 원
+  assert.equal(premiumOf("140000", gold), 0);
+  assert.equal(premiumOf("147000", gold), 5);
+  assert.equal(premiumOf("133000", gold), -5);
 });
 
-test("국내 금값과 국제 금값이 함께 오르면 웃돈은 그대로다", () => {
-  const charts = goldCharts([...usual, [[9, 22000]]]);
-  charts[1].chart.result[0].indicators.quote[0].close[30] = 4400;
-  assert.equal(rounded(goldExcess(charts, dayAt(30))), 0);
+test("국내 장이 끝난 뒤의 국제 금값은 쓰지 않고, 빈 봉은 건너뛴다", () => {
+  const gold = [["2026-12-30T15:00:00+09:00", 3110.34768], ["2026-12-30T15:15:00+09:00", null], ["2026-12-30T21:45:00+09:00", 9000]];
+  assert.equal(premiumOf("140000", gold), 0);
 });
 
-test("국내 장이 먼저 끝나는 15시 봉과, 한쪽에만 있는 시각은 쓰지 않는다", () => {
-  assert.equal(rounded(goldExcess(goldCharts([...usual, [[14, 20000], [15, 30000]]]), dayAt(30))), 0);
-  const charts = goldCharts([...usual, [[9, 20600], [10, 30000]]]);
-  charts[1].chart.result[0].indicators.quote[0].close[31] = null;
-  assert.equal(rounded(goldExcess(charts, dayAt(30))), 3);
-});
-
-test("시세가 모자라거나 오래되었거나 읽을 수 없으면 추정하지 않고 멈춘다", () => {
-  assert.throws(() => goldExcess(goldCharts(usual.slice(0, 20)), dayAt(20)), /만큼/);
-  assert.throws(() => goldExcess(goldCharts(usual), dayAt(40)), /최근/);
-  assert.throws(() => goldExcess([{}, {}, {}], dayAt(30)), /읽지/);
+test("거래 시각이나 그때의 국제 시세를 모르면 추정하지 않고 멈춘다", () => {
+  const gold = [["2026-12-29T15:00:00+09:00", 3110]];
+  assert.throws(() => premiumOf("140000", gold), /거래된 시각/); // 하루 넘게 비어 있다
+  assert.throws(() => premiumOf("140000", [["2026-12-30T16:00:00+09:00", 3110]]), /거래된 시각/);
+  assert.throws(() => premiumOf("140000", gold, DOLLAR, null), /거래 시각이/);
+  assert.throws(() => goldPremiumPct({ price: "140000", traded_at: TRADED_AT }, [{}, {}]), /읽지/);
 });
 
 test("채권은 괴리율을 지난 평균과 비교하고, 오늘의 기록은 평균에서 뺀다", () => {
@@ -60,14 +52,14 @@ test("채권은 괴리율을 지난 평균과 비교하고, 오늘의 기록은 
 const gold = (excess) => ({ kind: "gold", name: "국내 금", excess: dec(excess) });
 const bond = (excess) => ({ kind: "bond", name: "KODEX 국고채10년액티브", excess: dec(excess) });
 
-test("금은 10% 이상 비쌀 때 한 번 알리고, 평균에 닿으면 되돌리라고 알린다", () => {
-  assert.deepEqual(premiumNoticeFor(gold("9.99"), null), { side: null, message: null });
-  const first = premiumNoticeFor(gold("10"), null);
+test("금은 웃돈이 5% 이상일 때 한 번 알리고, 0.5% 이하로 내려오면 되돌리라고 알린다", () => {
+  assert.deepEqual(premiumNoticeFor(gold("4.99"), null), { side: null, message: null });
+  const first = premiumNoticeFor(gold("5"), null);
   assert.equal(first.side, "high");
-  assert.match(first.message.title, /국내 금 가격이 평소보다 비쌉니다/);
-  assert.match(first.message.body, /10\.0% 높습니다\.\n국내 금의 일부를 해외 금 ETF/);
-  assert.deepEqual(premiumNoticeFor(gold("0.1"), "high"), { side: "high", message: null });
-  const back = premiumNoticeFor(gold("-0.1"), "high");
+  assert.match(first.message.title, /국내 금 가격이 비쌉니다/);
+  assert.match(first.message.body, /국제 금값보다 5\.0% 높습니다\.\n국내 금의 일부를 해외 금 ETF/);
+  assert.deepEqual(premiumNoticeFor(gold("0.51"), "high"), { side: "high", message: null });
+  const back = premiumNoticeFor(gold("0.5"), "high");
   assert.equal(back.side, null);
   assert.match(back.message.body, /국내 금으로 되돌릴 때/);
 });
@@ -83,7 +75,7 @@ test("채권은 1%p 벗어나면 알리고, 쌌다가 돌아온 것은 알리지
 });
 
 test("화면에는 금이 3% 이상 비싸면 주의로 보여준다", () => {
-  const states = { "2.9": [null, "ok"], 3: ["high", "caution"], 10: ["high", "warning"], "-3": ["low", "caution"] };
+  const states = { "2.9": [null, "ok"], 3: ["high", "caution"], 5: ["high", "warning"], "-3": ["low", "caution"] };
   for (const [excess, [side, level]] of Object.entries(states)) assert.deepEqual(premiumState("gold", dec(excess)), { side, level }, excess);
   assert.deepEqual(premiumState("bond", dec("-0.05")), { side: null, level: "ok" });
 });
