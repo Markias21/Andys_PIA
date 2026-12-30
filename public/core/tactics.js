@@ -4,7 +4,7 @@ import { ASSETS, coreMetrics, laterPanel, laterTilt, measure, momentumTilt, retu
 import { compare, isDecimal, sum } from "./decimal.js";
 import { MAX_ABOVE_PCT, MAX_BELOW_PCT } from "./rebalance.js";
 
-export const ASSET_LABELS = { stock: "미국 주식", gold: "금", bond10: "국채 10년", bond2: "단기채", cash: "현금" };
+export const ASSET_LABELS = { stock: "주식", gold: "금", bond10: "국채 10년", bond2: "단기채", cash: "현금" };
 
 export const SCENARIOS = [
   { code: "usd", label: "달러 기준" },
@@ -16,6 +16,8 @@ export const STOCK_INDEXES = [
   { code: "sp", label: "S&P 500" },
   { code: "nqtr", label: "나스닥 종합" },
   { code: "ndx", label: "나스닥100" },
+  { code: "kospi", label: "코스피" },
+  { code: "half", label: "코스피와 S&P 500 반반" },
 ];
 
 export const EXPOSURE_LABELS = { usd: "환노출", hedged: "환헤지", krw: "원화" };
@@ -243,6 +245,8 @@ export function parseCombo(input) {
     }
     exposure[asset] = Object.fromEntries(shares.map(([kind, share]) => [kind, Number(share)]).filter(([, share]) => share > 0));
   }
+
+  if (input.stock === "kospi") exposure.stock = DEFAULTS.exposure.stock; // 해외 주식이 없으면 결과가 같다
 
   const { kind, check, band } = input.rule ?? {}; // band 는 아래와 위를 나누기 전에 저장한 조합에만 있다
   if (!isChoice(RULE_KINDS, kind) || !isChoice(CHECKS, check)) return fail("리밸런싱 규칙을 골라 주세요.");

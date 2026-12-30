@@ -15,6 +15,10 @@ const BONDS = [ASSETS.indexOf("bond10"), ASSETS.indexOf("bond2")];
 const CASH = ASSETS.indexOf("cash");
 
 const DOLLAR_SERIES = { gold: "gold", bond10: "ust10", bond2: "ust2", cash: "cash" };
+/** 주식 지수 중 코스피가 들어간 것의 코스피 비율. 나머지는 S&P 500 이며 매달 이 비율로 맞춘다고 본다. */
+const KOSPI_SHARES = { kospi: 1, half: 0.5 };
+/** 코스피 지수에는 배당이 없어 더하는 연간 배당수익률의 가정. */
+const KOSPI_DIVIDEND = 0.017;
 const WON_SERIES = { bond10: "ktb10", bond2: "ktb2", cash: "krf" };
 /** 금이 크게 오른 두 시기. '금 불리한 가정'에서는 이때의 금 수익률을 현금 수익률로 바꾼다. */
 const GOLD_BULL_MARKETS = [
@@ -34,22 +38,33 @@ const MIN_DEVIATION = 1e-9; // 표준편차가 이보다 작으면 변하지 않
 /**
  * 한 기준의 월별 수익률.
  * @param {object} data public/data/tactics.json
- * @param {{scenario: "usd" | "goldStress" | "krw", stock: "sp" | "nqtr" | "ndx",
+ * @param {{scenario: "usd" | "goldStress" | "krw", stock: "sp" | "nqtr" | "ndx" | "kospi" | "half",
  *          exposure: Record<string, Partial<Record<"usd" | "hedged" | "krw", number>>>}} options
  *        exposure 는 자산군별 환 노출의 비율(합계 1). 원화 기준에서만 쓴다.
+ *        코스피의 자료는 krwStart 부터 있으므로 코스피가 들어가면 달러 기준도 그때부터다.
  * @returns {{returns: number[][], riskFree: number[], months: string[]}} returns 의 안쪽 배열은 ASSETS 순서다
  */
 export function returnPanel(data, { scenario, stock, exposure }) {
   const { usd, krw, krwStart, months } = data;
-  const dollar = (asset, t) => usd[asset === "stock" ? stock : DOLLAR_SERIES[asset]][t];
+  const kospiShare = KOSPI_SHARES[stock] ?? 0;
+  const dollar = (asset, t) => usd[asset === "stock" ? (kospiShare > 0 ? "sp" : stock) : DOLLAR_SERIES[asset]][t];
+  const kospi = (i) => krw.kospi[i] + KOSPI_DIVIDEND / MONTHS_PER_YEAR;
+  const withKospi = (foreign, domestic) => kospiShare * domestic + (1 - kospiShare) * foreign;
 
   if (scenario !== "krw") {
     const isReplaced = (asset, month) =>
       scenario === "goldStress" && asset === "gold" && GOLD_BULL_MARKETS.some(([from, to]) => month >= from && month <= to);
+    const returnOf = (asset, month, t) => {
+      if (isReplaced(asset, month)) return usd.cash[t];
+      if (asset !== "stock" || kospiShare === 0) return dollar(asset, t);
+      const i = t - krwStart;
+      return withKospi(dollar(asset, t), (1 + kospi(i)) / (1 + krw.fx[i]) - 1);
+    };
+    const from = kospiShare > 0 ? krwStart : 0;
     return {
-      returns: months.map((month, t) => ASSETS.map((asset) => (isReplaced(asset, month) ? usd.cash[t] : dollar(asset, t)))),
-      riskFree: usd.cash,
-      months,
+      returns: months.slice(from).map((month, i) => ASSETS.map((asset) => returnOf(asset, month, from + i))),
+      riskFree: usd.cash.slice(from),
+      months: months.slice(from),
     };
   }
 
@@ -61,7 +76,8 @@ export function returnPanel(data, { scenario, stock, exposure }) {
   };
   const mixed = (asset, i) =>
     Object.entries(exposure[asset]).reduce((total, [kind, share]) => (share > 0 ? total + share * returnIn[kind](asset, i) : total), 0);
-  return { returns: wonMonths.map((_, i) => ASSETS.map((asset) => mixed(asset, i))), riskFree: krw.krf, months: wonMonths };
+  const returnOf = (asset, i) => (asset === "stock" && kospiShare > 0 ? withKospi(mixed(asset, i), kospi(i)) : mixed(asset, i));
+  return { returns: wonMonths.map((_, i) => ASSETS.map((asset) => returnOf(asset, i))), riskFree: krw.krf, months: wonMonths };
 }
 
 /* ── 추세 전략 ──────────────────────────────────────────────── */

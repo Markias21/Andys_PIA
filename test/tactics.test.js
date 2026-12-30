@@ -19,7 +19,7 @@ test("잘못된 조합은 이유를 알려준다", () => {
   assert.match(withChanges({ weights: ["110", "-10", "0", "0", "0"] }).problem, /0에서 100/);
   assert.match(withChanges({ weights: ["", "10", "20", "10", "0"] }).problem, /0에서 100/);
   assert.match(withChanges({ stock: "dow" }).problem, /지수/);
-  assert.match(withChanges({ exposure: { ...DEFAULT_COMBO.exposure, stock: { usd: "50", hedged: "40" } } }).problem, /미국 주식/);
+  assert.match(withChanges({ exposure: { ...DEFAULT_COMBO.exposure, stock: { usd: "50", hedged: "40" } } }).problem, /^주식의 환 노출/);
   assert.match(withChanges({ exposure: { ...DEFAULT_COMBO.exposure, gold: { krw: 100 } } }).problem, /금/); // 고를 수 없는 방식
   assert.match(withChanges({ rule: { ...DEFAULT_COMBO.rule, below: "0" } }).problem, /아래로/);
   assert.match(withChanges({ rule: { ...DEFAULT_COMBO.rule, below: "101" } }).problem, /아래로/);

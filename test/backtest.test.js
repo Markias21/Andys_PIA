@@ -109,6 +109,42 @@ test("원화 기준은 환 노출의 비율대로 수익률을 섞는다", () =>
   returns[0].forEach((value, index) => assertNear(value, expected[index], 1e-12, `${index}번째 자산군`));
 });
 
+test("코스피는 배당을 더하고, 달러 기준에서는 환율로 바꾸며, 반반이면 S&P 500 과 섞는다", () => {
+  const data = {
+    months: ["2020-01", "2020-02"],
+    krwStart: 1,
+    usd: { sp: [0, 0.1], gold: [0, 0], ust10: [0, 0], ust2: [0, 0], cash: [0, 0.001] },
+    krw: { fx: [0.05], krf: [0.003], ktb10: [0.02], ktb2: [0.01], kospi: [0.04] },
+  };
+  const exposure = { stock: { usd: 1 }, gold: { usd: 1 }, bond10: { krw: 1 }, bond2: { krw: 1 }, cash: { krw: 1 } };
+  const stockIn = (scenario, stock) => {
+    const { returns, months, riskFree } = returnPanel(data, { scenario, stock, exposure });
+    assert.deepEqual([months, returns.length, riskFree.length], [["2020-02"], 1, 1]);
+    return returns[0][0];
+  };
+  const won = 0.04 + 0.017 / 12;
+  const dollar = (1 + won) / 1.05 - 1;
+  assertNear(stockIn("krw", "kospi"), won, 1e-12, "원화 코스피");
+  assertNear(stockIn("krw", "half"), (won + 1.1 * 1.05 - 1) / 2, 1e-12, "원화 반반");
+  assertNear(stockIn("usd", "kospi"), dollar, 1e-12, "달러 코스피");
+  assertNear(stockIn("goldStress", "half"), (dollar + 0.1) / 2, 1e-12, "달러 반반");
+});
+
+test("코스피의 결과가 따로 계산한 값과 같다", () => {
+  const expected = [
+    ["kospi", "off", 0.102, 0.53, -0.261],
+    ["kospi", "stock", 0.099, 0.47, -0.322],
+    ["half", "off", 0.097, 0.66, -0.186],
+    ["half", "rank", 0.107, 0.73, -0.191],
+  ];
+  for (const [stock, kind, cagr, sharpe, mdd] of expected) {
+    const { metrics } = evaluate(DATA, { ...DEFAULT_COMBO, stock, momentum: { ...DEFAULT_COMBO.momentum, kind } }, "krw");
+    assertNear(metrics.cagr, cagr, 0.0006, `${stock} ${kind} 연수익률`);
+    assertNear(metrics.sharpe, sharpe, 0.006, `${stock} ${kind} 샤프지수`);
+    assertNear(metrics.mdd, mdd, 0.0006, `${stock} ${kind} MDD`);
+  }
+});
+
 test("범위를 정확히 벗어난 달에 되돌리고, 규칙에 따라 12월에만 하거나 하지 않는다", () => {
   // 50:50 에서 첫 자산이 50% 오르면 60:40 이 되어 목표의 ±20% 에 닿는다.
   const panel = tiny([[0.5, 0], [0, 0]], 11);
