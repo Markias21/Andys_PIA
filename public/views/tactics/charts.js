@@ -7,6 +7,7 @@ import { card, el, help, messageOf } from "../../ui.js";
 import { dataTable, rate, ratio, scanBox, scenarioPicker, segmented } from "./shared.js";
 
 const ROLLING_YEARS = 10;
+const LEAST_SHOWN = 0.0005; // 0.1%로 반올림되지 않는 비중은 그리지 않는다
 const RISKS = [
   { code: "mdd", label: "MDD" },
   { code: "volatility", label: "변동성" },
@@ -104,8 +105,8 @@ function weightsCard(data, { combo, name }, scenario, months) {
     });
     if (isRebalanced) rebalanced.add(t);
   });
-  const layers = ASSETS.map((asset, index) => ({ name: ASSET_LABELS[asset], color: index, values: weights[index] })).filter(
-    (_, index) => combo.weights[index] > 0,
+  const layers = ASSETS.map((asset, index) => ({ name: ASSET_LABELS[asset], color: index, values: weights[index] })).filter(({ values }) =>
+    values.some((value) => value >= LEAST_SHOWN),
   );
   return card(
     titled("자산군 비중의 변화", "리밸런싱"),

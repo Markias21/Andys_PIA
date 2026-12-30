@@ -1,7 +1,7 @@
 /** 전술 메뉴의 데이터 읽기, 조합 저장, 전체 조합 계산. 조합은 이 기기에만 저장한다. */
 
 import { ApiError } from "./core/errors.js";
-import { DEFAULT_COMBO, SCENARIOS, WITHOUT_MOMENTUM, comboKey, engineInput, isSameCombo, parseCombo } from "./core/tactics.js";
+import { DEFAULT_COMBO, SCENARIOS, WITHOUT_MOMENTUM, comboKey, engineInput, isSameCombo, parseCombo, settleSpare } from "./core/tactics.js";
 
 const DATA_URL = "./data/tactics.json";
 const STORAGE_KEY = "pia-tactics";
@@ -79,7 +79,7 @@ export const comparedCombos = () => state.compared;
 export const currentScenario = () => state.scenario;
 
 export function setCurrentCombo(combo) {
-  update({ current: combo });
+  update({ current: settleSpare(combo) });
 }
 
 export function setScenario(scenario) {

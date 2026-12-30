@@ -300,16 +300,21 @@ function isSameTilt({ stock, isGoldOut, sources, strong, weak }, a, b) {
   return stock[a] === stock[b] && isGoldOut?.[a] === isGoldOut?.[b] && sources?.[a] === sources?.[b];
 }
 
-const tiltedTargets = (weights, tilt, t) =>
-  tilt.strong ? rankedTargets(weights, tilt.strong[t], tilt.weak[t], tilt.amount) : trendTargets(weights, tilt.stock[t], tilt.isGoldOut?.[t], tilt.sources?.[t]);
+const tiltedTargets = (weights, spare, tilt, t) =>
+  tilt.strong ? rankedTargets(weights, spare, tilt.strong[t], tilt.weak[t], tilt.amount) : trendTargets(weights, tilt.stock[t], tilt.isGoldOut?.[t], tilt.sources?.[t]);
 
-/** 가장 약한 자산에서 가장 강한 자산으로 옮긴다. 조합에 없는 자산은 사지 않고, 약한 자산은 가진 만큼만 판다. */
-function rankedTargets(weights, strong, weak, amount) {
+/**
+ * 가장 강한 자산을 amount 만큼 늘린다. 채우지 않고 남긴 비중(spare, 현금으로 들고 있다)을 먼저 쓰고, 모자란 만큼 가장 약한 자산에서 옮긴다.
+ * 조합에 없는 자산은 사지 않고, 약한 자산은 가진 만큼만 판다.
+ */
+function rankedTargets(weights, spare, strong, weak, amount) {
   const targets = Float64Array.from(weights);
-  if (strong === weak || !(weights[strong] > 0)) return targets;
-  const moved = Math.min(amount, weights[weak]);
+  if (!(weights[strong] > 0)) return targets;
+  const filled = Math.min(amount, spare);
+  const moved = strong === weak ? 0 : Math.min(amount - filled, weights[weak]);
+  targets[CASH] -= filled;
   targets[weak] -= moved;
-  targets[strong] += moved;
+  targets[strong] += filled + moved;
   return targets;
 }
 
@@ -353,17 +358,27 @@ function trendTargets(weights, shift, isGoldOut, sources) {
  *          below 와 above 는 목표에 대한 상대 범위다. 0.1 과 0.3 이고 목표가 60% 면 54% 이하이거나 78% 이상일 때 되돌린다.
  */
 
+/** 합계가 1 보다 작은 비중에서 채우지 않은 몫. 소수점 오차는 0 으로 본다. */
+function spareShare(shares) {
+  let spare = 1;
+  for (let j = 0; j < shares.length; j++) spare -= shares[j];
+  return spare > WEIGHT_TOLERANCE ? spare : 0;
+}
+
 /**
  * 한 조합을 처음부터 끝까지 굴린다.
  * @param {{returns: number[][], months: string[]}} panel
- * @param {number[]} weights 합계 1
+ * @param {number[]} shares 비중. 합계가 1 보다 작으면 남은 몫을 현금으로 두었다가 강한 자산으로 옮길 때 먼저 쓴다
  * @param {{rule: Rule, cost: number, maxTrades?: number, tilt?: Tilt | null}} options cost 는 매매한 비중(판 것과 산 것의 합)에 곱하는 비용.
  *        maxTrades 는 달력으로 한 해에 거래할 수 있는 횟수다. 다 쓰면 다음 해까지 기다렸다가 그때의 목표와 비중으로 다시 판정한다.
  *        tilt 는 momentumTilt 의 결과다. 있으면 목표 비중이 달라진 달에도 되돌리고, 범위는 그때의 목표로 판정한다.
  * @param {(t: number, weights: Float64Array, isRebalanced: boolean) => void} [onMonth] 되돌리기 전의 월말 비중을 받는다
  * @returns {{values: Float64Array, rebalances: number}} values[0] 은 시작값 1 이고 values[t + 1] 이 months[t] 의 월말 값이다
  */
-export function simulate({ returns, months }, weights, { rule, cost, maxTrades = Infinity, tilt = null }, onMonth) {
+export function simulate({ returns, months }, shares, { rule, cost, maxTrades = Infinity, tilt = null }, onMonth) {
+  const spare = spareShare(shares);
+  const weights = Float64Array.from(shares);
+  if (spare > 0) weights[CASH] += spare;
   const current = Float64Array.from(weights);
   let targets = Float64Array.from(weights);
   let appliedAt = null; // 지금 목표를 정한 달
@@ -387,7 +402,7 @@ export function simulate({ returns, months }, weights, { rule, cost, maxTrades =
     if (tradesThisYear < maxTrades) {
       let isMoved = false;
       if (tilt && (appliedAt === null || !isSameTilt(tilt, appliedAt, t))) {
-        const next = tiltedTargets(weights, tilt, t);
+        const next = tiltedTargets(weights, spare, tilt, t);
         isMoved = next.some((target, j) => Math.abs(target - targets[j]) > WEIGHT_TOLERANCE);
         appliedAt = t;
         if (isMoved) targets = next;

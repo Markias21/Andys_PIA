@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, findMomentums, isSameCombo, methodsToCompare, mixesToCompare, momentumGrid, momentumName, momentumsToCompare, parseCombo, summarizeMomentums, rulesToCompare, strategyToCompare } from "../public/core/tactics.js";
+import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, findMomentums, isSameCombo, methodsToCompare, mixesToCompare, momentumGrid, momentumName, momentumsToCompare, parseCombo, summarizeMomentums, rulesToCompare, settleSpare, spareOf, strategyToCompare } from "../public/core/tactics.js";
 import { logTicks, niceTicks } from "../public/plots.js";
 
 const withChanges = (changes) => parseCombo({ ...DEFAULT_COMBO, ...changes });
@@ -190,4 +190,20 @@ test("비중별 비교의 비중은 모두 올바르고, 지금 비중과 지금
   assert.equal(momentumName(strategyToCompare(DEFAULT_COMBO)), "강한 자산 여러 기간");
   const { momentum } = withMomentum({ up: "0", down: "30" }).combo;
   assert.equal(strategyToCompare({ momentum }), momentum);
+});
+
+test("강한 자산으로 옮길 때만 비중을 옮기는 폭만큼 덜 채울 수 있다", () => {
+  const parse = (weights, momentum) => withChanges({ weights, momentum: { ...DEFAULT_COMBO.momentum, ...momentum } });
+  const rank = { kind: "rank", up: "20" };
+  const { combo } = parse(["50", "15", "15", "10", "0"], rank);
+  assert.equal(spareOf(combo), "10");
+  assert.equal(comboName(combo), "50/15/15/10/0 · 남은 10%는 1위에 · 강한 자산 여러 기간");
+  assert.equal(parse(["40", "15", "15", "10", "0"], rank).problem, null);
+  assert.match(parse(["39.9", "15", "15", "10", "0"], rank).problem, /79.9%.*80%에서 100%/);
+  assert.match(parse(["60", "15", "15", "10", "1"], rank).problem, /101%/);
+  assert.match(parse(["50", "15", "15", "10", "0"], { ...rank, up: "5" }).problem, /95%에서/);
+  assert.match(parse(["50", "15", "15", "10", "0"], { kind: "stock" }).problem, /100%가 되어야/);
+
+  assert.equal(settleSpare(combo), combo);
+  assert.deepEqual(settleSpare({ ...combo, momentum: DEFAULT_COMBO.momentum }).weights, [50, 15, 15, 10, 10]);
 });

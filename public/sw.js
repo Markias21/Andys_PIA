@@ -73,6 +73,7 @@ const PRECACHE = [
   "./views/tactics/rules.js",
   "./views/tactics/search.js",
   "./views/tactics/shared.js",
+  "./views/tactics/spare.js",
   "./views/tactics/summary.js",
   "./views/tax.js",
   "./views/transactions.js",

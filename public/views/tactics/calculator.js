@@ -1,7 +1,7 @@
 /** 전술 › 계산기: 비중과 규칙을 바꾸면 바로 다시 계산하고, 여러 조합을 저장해 비교한다. */
 
 import { ASSETS } from "../../core/backtest.js";
-import { isDecimal, sum } from "../../core/decimal.js";
+import { isDecimal, subtract, sum } from "../../core/decimal.js";
 import {
   ASSET_LABELS,
   BANDS,
@@ -15,12 +15,15 @@ import {
   TRADE_LIMITS,
   comboName,
   evaluate,
+  leastTotal,
   parseCombo,
+  totalRule,
   weightsText,
 } from "../../core/tactics.js";
 import { card, el, field, help, numberInput, selectInput, toast } from "../../ui.js";
 import { momentumFields } from "./momentum.js";
 import { COMPARE_HEADS, compareCells, dataTable, mainMetricsTable, moreMetricsTable, scenarioPicker, swatch } from "./shared.js";
+import { spareCard } from "./spare.js";
 
 const CUSTOM = "custom";
 const HALF = "half";
@@ -31,11 +34,14 @@ export function calculatorScreen(data, tools) {
   const problem = el("p", { class: "form-error", role: "alert" });
   const results = el("div", {});
   const compared = el("div", {});
+  const spare = el("div", { class: "stack" });
+  const total = el("p", { class: "ratio-total", "aria-live": "polite" });
 
   function recalculate() {
+    renderTotal(total, draft);
     const parsed = parseCombo(draft);
     problem.textContent = parsed.problem ?? "";
-    results.hidden = parsed.combo === null;
+    results.hidden = spare.hidden = parsed.combo === null;
     if (parsed.combo === null) return;
     tools.setCurrentCombo(parsed.combo);
     const isOpen = results.querySelector("details")?.open ?? false;
@@ -53,6 +59,7 @@ export function calculatorScreen(data, tools) {
         },
       }),
     );
+    spare.replaceChildren(...[spareCard(data, tools, parsed.combo)].filter(Boolean));
     renderCompared();
   }
 
@@ -106,19 +113,30 @@ export function calculatorScreen(data, tools) {
   return [
     card(
       "비중",
-      weightFields(draft, recalculate),
+      weightFields(draft, total, recalculate),
       ruleFields(draft, recalculate),
       momentumFields(draft, recalculate),
       exposureFields(draft, recalculate),
       problem,
     ),
     card(el("div", { class: "card__title" }, el("h2", { text: "계산 결과" }), help("세 가지 기준")), results),
+    spare,
     card("조합 비교", compared),
   ];
 }
 
-function weightFields(draft, onChange) {
-  const total = el("p", { class: "ratio-total", "aria-live": "polite" });
+/** 합계가 맞는지와, 남은 비중을 어디에 쓰는지 알려준다. */
+function renderTotal(total, { weights, momentum }) {
+  const texts = weights.map(String);
+  const value = texts.every(isDecimal) ? Number(sum(texts)) : null;
+  const isAllowed = value !== null && value >= Number(leastTotal(momentum)) && value <= 100;
+  total.classList.toggle("ratio-total--bad", !isAllowed);
+  if (value === null) total.textContent = "합계를 계산할 수 없습니다";
+  else if (!isAllowed) total.textContent = `합계 ${value}% (${totalRule(momentum)})`;
+  else total.textContent = value === 100 ? "합계 100%" : `합계 ${value}% (남은 ${Number(subtract("100", sum(texts)))}%는 1위 자산에)`;
+}
+
+function weightFields(draft, total, onChange) {
   const inputs = ASSETS.map((asset, index) =>
     numberInput({
       value: String(draft.weights[index]),
@@ -139,19 +157,11 @@ function weightFields(draft, onChange) {
     },
   });
 
-  function renderTotal() {
-    const texts = draft.weights.map(String);
-    const value = texts.every(isDecimal) ? Number(sum(texts)) : null;
-    total.classList.toggle("ratio-total--bad", value !== 100);
-    total.textContent = value === null ? "합계를 계산할 수 없습니다" : `합계 ${value}%${value === 100 ? "" : " (100%가 되어야 합니다)"}`;
-  }
   function refresh() {
     presets.value = presetOf(draft);
-    renderTotal();
     onChange();
   }
 
-  renderTotal();
   return el(
     "div",
     {},

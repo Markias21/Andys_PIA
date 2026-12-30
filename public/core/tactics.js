@@ -1,7 +1,7 @@
 /** 전술 메뉴에서 고를 수 있는 것과 입력 검증. 계산은 backtest.js 가 한다. 화면의 비중과 비율은 % 단위다. */
 
 import { ASSETS, coreMetrics, laterPanel, laterTilt, measure, momentumTilt, returnPanel, simulate, trendReader } from "./backtest.js";
-import { compare, isDecimal, sum } from "./decimal.js";
+import { add, compare, isDecimal, subtract, sum } from "./decimal.js";
 import { MAX_ABOVE_PCT, MAX_BELOW_PCT } from "./rebalance.js";
 
 export const ASSET_LABELS = { stock: "주식", gold: "금", bond10: "국채 10년", bond2: "단기채", cash: "현금" };
@@ -94,7 +94,7 @@ export const MOMENTUM_MOVES = [
  *            rule: {kind: string, below: number, above: number, check: string}, cost: number, maxTrades: number,
  *            momentum: {kind: string, signal: string, lookback: number, every: number, basis: string, high: number, low: number,
  *                       move: string, up: number, down: number, slope: number, buffer: number, step: number, withGold: boolean}}} Combo
- *          모두 % 단위이고, weights 는 ASSETS 순서다. rule 의 below, above, check 는 kind 가 band 일 때만 쓴다.
+ *          모두 % 단위이고, weights 는 ASSETS 순서다. 강한 자산으로 옮길 때만 합계가 100 보다 작을 수 있다(spareOf). rule 의 below, above, check 는 kind 가 band 일 때만 쓴다.
  *          momentum 의 뜻은 backtest.js 의 Momentum 과 같다. kind 가 off 면 나머지는 쓰지 않는다.
  */
 
@@ -137,9 +137,22 @@ export const DEFAULT_COMBO = PRESETS[0];
 
 export const weightsText = (weights) => weights.join("/");
 
+/** 비중을 채우지 않고 남긴 몫(%). 강한 자산으로 옮기는 전략이 1위 자산에 넣고, 1위가 정해지기 전에는 현금으로 둔다. */
+export const spareOf = ({ weights }) => subtract(FULL, sum(weights.map(String))).toString();
+
+/** 남은 몫을 쓰지 못하는 전략이면 그 몫을 현금 비중으로 적는다. 계산 결과는 같다. */
+export function settleSpare(combo) {
+  const { weights, momentum } = combo;
+  const spare = spareOf(combo);
+  if (Number(spare) === 0 || (momentum.kind === "rank" && compare(spare, String(momentum.up)) <= 0)) return combo;
+  return { ...combo, weights: weights.map((weight, index) => (ASSETS[index] === "cash" ? Number(add(String(weight), spare)) : weight)) };
+}
+
 /** 조합의 이름. 기본값과 다른 설정만 덧붙인다. */
 export function comboName({ weights, stock, exposure, rule, cost, maxTrades, momentum }) {
   const parts = [weightsText(weights)];
+  const spare = spareOf({ weights });
+  if (Number(spare) > 0) parts.push(`남은 ${spare}%는 1위에`);
   if (stock !== DEFAULTS.stock) parts.push(STOCK_INDEXES.find(({ code }) => code === stock).label);
   if (ruleName(rule) !== ruleName(DEFAULTS.rule)) parts.push(ruleName(rule));
   if (ASSETS.some((asset) => exposureName(exposure[asset]) !== exposureName(DEFAULTS.exposure[asset]))) parts.push("환 노출 변경");
@@ -226,6 +239,15 @@ const isBand = (text, max) => isUpTo(text, max) && Number(text) > 0;
 const isFull = (texts) => compare(sum(texts), FULL) === 0;
 const isChoice = (items, code) => items.some((item) => item.code === code);
 
+/** 비중의 합계가 지켜야 할 범위를 알리는 말. */
+export function totalRule(momentum) {
+  const least = leastTotal(momentum);
+  return least === FULL ? "100%가 되어야 합니다" : `${least}%에서 100% 사이여야 합니다`;
+}
+
+/** 비중의 합계가 적어도 얼마여야 하는지. 강한 자산으로 옮기면 옮기는 폭만큼 비워 둘 수 있다. */
+export const leastTotal = ({ kind, up }) => (kind === "rank" && isPercent(String(up)) ? subtract(FULL, String(up)).toString() : FULL);
+
 /**
  * 입력칸의 값(문자열)이나 기기에 저장한 값을 확인한다.
  * @returns {{combo: Combo, problem: null} | {combo: null, problem: string}}
@@ -234,7 +256,11 @@ export function parseCombo(input) {
   const fail = (problem) => ({ combo: null, problem });
   const weights = ASSETS.map((_, index) => String(input?.weights?.[index] ?? "").trim());
   if (!weights.every(isPercent)) return fail("비중은 0에서 100 사이의 숫자로 넣어 주세요.");
-  if (!isFull(weights)) return fail(`비중의 합계가 ${Number(sum(weights))}%입니다. 100%가 되어야 합니다.`);
+  const { momentum, problem } = parseMomentum(input.momentum);
+  if (problem) return fail(problem);
+  if (compare(sum(weights), FULL) > 0 || compare(sum(weights), leastTotal(momentum)) < 0) {
+    return fail(`비중의 합계가 ${Number(sum(weights))}%입니다. ${totalRule(momentum)}.`);
+  }
   if (!isChoice(STOCK_INDEXES, input.stock)) return fail("주식 지수를 골라 주세요.");
 
   const exposure = {};
@@ -259,8 +285,6 @@ export function parseCombo(input) {
 
   const maxTrades = String(input.maxTrades ?? DEFAULTS.maxTrades); // 한도가 생기기 전에 저장한 조합에는 없다
   if (!isChoice(TRADE_LIMITS, maxTrades)) return fail("한 해에 거래할 횟수를 골라 주세요.");
-  const { momentum, problem } = parseMomentum(input.momentum);
-  if (problem) return fail(problem);
 
   return {
     combo: {
@@ -419,6 +443,8 @@ export function evaluateRecent(data, combo, scenario, years) {
   return {
     ...measure(run, later),
     growth: run.values.at(-1),
+    values: run.values,
+    months: later.months,
     from: later.months[0],
     tradesPerYear: run.rebalances / (later.months.length / MONTHS_PER_YEAR),
   };

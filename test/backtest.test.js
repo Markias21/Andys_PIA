@@ -263,6 +263,33 @@ test("순위 점수는 3, 6, 12개월의 수익률을 12개월의 크기로 맞�
   assert.deepEqual([strongest(0.032), strongest(0.034)], [0, 1]); // 0 주식, 1 금
 });
 
+test("채우지 않은 비중을 1위에 먼저 넣고, 모자란 만큼만 꼴찌에서 옮긴다", () => {
+  const heldAt = (weights, strong, weak) => {
+    const tilt = { strong: [strong, strong], weak: [weak, weak], amount: 0.2 };
+    let seen = null;
+    simulate(tiny([[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]), weights, { rule: BAND, cost: 0, tilt }, (_, current) => {
+      seen = rounded(current);
+    });
+    return seen;
+  };
+  assert.deepEqual(heldAt([0.5, 0.15, 0.15, 0.1, 0], 0, 1), [0.7, 0.05, 0.15, 0.1, 0]);
+  assert.deepEqual(heldAt([0.4, 0.15, 0.15, 0.1, 0], 1, 0), [0.4, 0.35, 0.15, 0.1, 0]); // 20%를 비우면 꼴찌를 줄이지 않는다
+  assert.deepEqual(heldAt([0.5, 0.05, 0.15, 0.2, 0], 0, 1), [0.65, 0, 0.15, 0.2, 0]); // 꼴찌는 가진 만큼만 판다
+  assert.deepEqual(heldAt([0.5, 0.15, 0.15, 0.05, 0.05], 0, 1), [0.7, 0.05, 0.15, 0.05, 0.05]); // 직접 넣은 현금은 건드리지 않는다
+  assert.deepEqual(heldAt([0.6, 0, 0.2, 0.1, 0], 1, 0), [0.6, 0, 0.2, 0.1, 0.1]); // 조합에 없는 자산은 사지 않는다
+  assert.deepEqual(heldAt([0.5, 0.15, 0.15, 0.1, 0], -1, -1), [0.5, 0.15, 0.15, 0.1, 0.1]);
+});
+
+test("남은 비중을 1위에 넣는 조합의 결과가 따로 계산한 값과 같다", () => {
+  const combo = { ...DEFAULT_COMBO, weights: [50, 15, 15, 10, 0], momentum: { ...DEFAULT_COMBO.momentum, kind: "rank" } };
+  for (const [scenario, cagr, sharpe, mdd] of [["krw", 0.103, 0.84, -0.112], ["usd", 0.109, 0.69, -0.192]]) {
+    const { metrics } = evaluate(DATA, combo, scenario);
+    assertNear(metrics.cagr, cagr, 0.0006, `${scenario} 연수익률`);
+    assertNear(metrics.sharpe, sharpe, 0.006, `${scenario} 샤프지수`);
+    assertNear(metrics.mdd, mdd, 0.0006, `${scenario} MDD`);
+  }
+});
+
 test("순위 방식은 가장 약한 자산에서 가장 강한 자산으로 옮기고, 정한 차이만큼 앞설 때만 순위를 바꾼다", () => {
   const months = [[0.05, 0, 0.02], [0.03, 0.04, 0], [0, 0.1, 0.06]];
   const panel = tiny(months.map(([stock, gold, bond]) => [stock, gold, bond, 0, 0]));

@@ -1,7 +1,7 @@
 /** 전술 › 계산기의 추세 전략 입력칸. 쓰지 않을 때는 고르는 칸 하나만 보인다. */
 
 import { LOOKBACKS, MOMENTUM_BASES, MOMENTUM_CHECKS, MOMENTUM_KINDS, MOMENTUM_MOVES, MOMENTUM_SIGNALS, MOMENTUM_SOURCES, RANK_SIGNALS } from "../../core/tactics.js";
-import { el, field, numberInput, selectInput } from "../../ui.js";
+import { el, field, help, numberInput, selectInput } from "../../ui.js";
 
 /** @param {{momentum: object}} draft 입력 중인 조합. 값을 바꾸면 여기에 바로 적는다. */
 export function momentumFields({ momentum }, onChange) {
@@ -81,8 +81,9 @@ export function momentumFields({ momentum }, onChange) {
     details.replaceChildren(
       select("signal", "순위를 정하는 방법", RANK_SIGNALS, { term: "강한 자산으로 옮기기" }),
       momentum.signal === "vote" ? every : pair(select("lookback", "수익률을 보는 기간", LOOKBACKS), every),
-      pair(number("up", "옮기는 폭 (%p)"), number("buffer", "순위를 바꿀 차이 (%p)")),
+      pair(number("up", "1위에 더하는 폭 (%p)"), number("buffer", "순위를 바꿀 차이 (%p)")),
       el("p", { class: "hint", text: "주식, 금, 국채 10년 중 가장 약한 자산을 줄이고 가장 강한 자산을 늘립니다. 비중이 0%인 자산은 사지 않습니다." }),
+      el("p", { class: "hint" }, "위의 비중을 이 폭만큼 덜 채워도 됩니다. 남은 비중을 1위에 먼저 넣고, 모자란 만큼만 꼴찌에서 뺍니다.", help("남은 비중")),
     );
   }
 
