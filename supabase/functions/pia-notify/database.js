@@ -9,6 +9,7 @@ import { retryEarlyToken } from "../../../public/core/tokenRetry.js";
 const TIMEOUT_MS = 10_000;
 
 export const select = (table, query) => request("GET", table, query);
+export const insert = (table, rows) => request("POST", table, {}, rows);
 export const update = (table, query, patch) => request("PATCH", table, query, patch);
 export const remove = (table, query) => request("DELETE", table, query);
 export const rpc = (name, args) => request("POST", `rpc/${name}`, {}, args);

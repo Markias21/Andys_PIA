@@ -20,6 +20,11 @@ export function koreanDate(now) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(now);
 }
 
+/** 지난달. 예: "2027-01-01" → "2026-12" */
+export function lastMonth(date) {
+  return addDays(`${date.slice(0, 7)}-01`, -1).slice(0, 7);
+}
+
 export function addDays(date, days) {
   return new Date(Date.parse(date) + days * DAY_MS).toISOString().slice(0, 10);
 }

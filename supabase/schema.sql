@@ -237,6 +237,27 @@ create table if not exists public.pia_push_subscriptions (
 alter table public.pia_investments
     add column if not exists notified_reason text
         check (notified_reason in ('warning', 'undecided', 'unpriced'));
+alter table public.pia_investments drop constraint if exists pia_investments_notified_reason_check;
+alter table public.pia_investments add constraint pia_investments_notified_reason_check
+    check (notified_reason in ('warning', 'undecided', 'unpriced', 'ranking'));
+
+-- 강한 자산에 더하기. 비어 있으면 목표 비중을 그대로 쓰고, 값이 있으면 1위 자산의 목표를 그만큼(%p) 늘린다.
+-- notified_rank 는 마지막으로 알린 1위와 꼴찌다.
+alter table public.pia_investments
+    add column if not exists rank_shift_pct numeric check (rank_shift_pct > 0 and rank_shift_pct <= 100),
+    add column if not exists notified_rank  text;
+-- 순위에서 맡는 자산. 단기채처럼 순위를 비교하지 않는 자산군은 비워 둔다.
+alter table public.pia_asset_classes
+    add column if not exists rank_role text check (rank_role in ('stock', 'gold', 'bond10'));
+
+-- 달마다 월말 가격으로 정한 순위. 시장의 값이라 모든 투자가 함께 쓰고, 알림 함수만 적는다. 한 번 적으면 바꾸지 않는다.
+create table if not exists public.pia_rankings (
+    month      text        primary key check (month ~ '^[0-9]{4}-[0-9]{2}$'),
+    leader     text        not null check (leader in ('stock', 'gold', 'bond10')),
+    laggard    text        not null check (laggard in ('stock', 'gold', 'bond10') and laggard <> leader),
+    details    jsonb       not null,
+    created_at timestamptz not null default now()
+);
 
 -- 알림 함수(pia-notify)만 쓰는 값 한 줄. 사용자에게는 권한을 주지 않는다.
 -- cron_secret 은 예약 작업이 보낸 요청인지 확인하는 값이다.
@@ -260,7 +281,11 @@ alter table public.pia_daily_snapshots enable row level security;
 alter table public.pia_transactions enable row level security;
 alter table public.pia_push_subscriptions enable row level security;
 alter table public.pia_rebuys enable row level security;
+alter table public.pia_rankings enable row level security;
 alter table public.pia_notify_settings enable row level security; -- 정책이 없으므로 서버 함수만 읽을 수 있다
+
+drop policy if exists "read rankings" on public.pia_rankings;
+create policy "read rankings" on public.pia_rankings for select to authenticated using (true);
 
 drop policy if exists "own accounts" on public.pia_accounts;
 create policy "own accounts" on public.pia_accounts
@@ -356,10 +381,11 @@ $$;
 drop function if exists public.pia_save_investment(bigint, text, numeric, numeric, jsonb);
 drop function if exists public.pia_save_investment(bigint, text, text, numeric, numeric, jsonb, jsonb);
 drop function if exists public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, jsonb, jsonb);
+drop function if exists public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, numeric, numeric, jsonb, jsonb);
 create or replace function public.pia_save_investment(
     p_id bigint, p_name text, p_kind text,
     p_warning_pct numeric, p_warning_above_pct numeric, p_caution_pct numeric, p_caution_above_pct numeric,
-    p_cash_limit_pct numeric, p_classes jsonb, p_account_ids jsonb
+    p_cash_limit_pct numeric, p_rank_shift_pct numeric, p_classes jsonb, p_account_ids jsonb
 )
 returns bigint
 language plpgsql
@@ -373,15 +399,16 @@ declare
 begin
     if v_id is null then
         insert into public.pia_investments
-            (name, kind, warning_pct, warning_above_pct, caution_pct, caution_above_pct, cash_limit_pct)
+            (name, kind, warning_pct, warning_above_pct, caution_pct, caution_above_pct, cash_limit_pct, rank_shift_pct)
         values
-            (p_name, p_kind, p_warning_pct, p_warning_above_pct, p_caution_pct, p_caution_above_pct, p_cash_limit_pct)
+            (p_name, p_kind, p_warning_pct, p_warning_above_pct, p_caution_pct, p_caution_above_pct, p_cash_limit_pct, p_rank_shift_pct)
         returning id into v_id;
     else
         update public.pia_investments
         set name = p_name, warning_pct = p_warning_pct, warning_above_pct = p_warning_above_pct,
             caution_pct = p_caution_pct, caution_above_pct = p_caution_above_pct,
-            cash_limit_pct = p_cash_limit_pct
+            cash_limit_pct = p_cash_limit_pct, rank_shift_pct = p_rank_shift_pct,
+            notified_rank = case when p_rank_shift_pct is null then null else notified_rank end
         where id = v_id
         returning kind into v_kind;
         if not found then
@@ -397,19 +424,27 @@ begin
 
     update public.pia_asset_classes a
     set name = c.item ->> 'name', target_ratio = (c.item ->> 'target_ratio')::numeric, position = c.ord,
-        expected_return = c.item ->> 'expected_return'
+        expected_return = c.item ->> 'expected_return', rank_role = c.item ->> 'rank_role'
     from jsonb_array_elements(p_classes) with ordinality as c (item, ord)
     where a.investment_id = v_id and a.id = (c.item ->> 'id')::bigint;
 
-    insert into public.pia_asset_classes (investment_id, name, target_ratio, position, expected_return)
-    select v_id, c.item ->> 'name', (c.item ->> 'target_ratio')::numeric, c.ord, c.item ->> 'expected_return'
+    insert into public.pia_asset_classes (investment_id, name, target_ratio, position, expected_return, rank_role)
+    select v_id, c.item ->> 'name', (c.item ->> 'target_ratio')::numeric, c.ord, c.item ->> 'expected_return', c.item ->> 'rank_role'
     from jsonb_array_elements(p_classes) with ordinality as c (item, ord)
     where c.item ->> 'id' is null;
 
     -- 다른 화면에서 이미 지운 자산군이 섞여 있으면 합계가 어긋난다. 그래서 받은 값이 아니라 저장 결과로 확인한다.
+    -- 강한 자산에 더하는 투자는 더하는 폭만큼 비워 둘 수 있고, 순위를 비교할 세 자산이 하나씩 있어야 한다.
     if (select coalesce(sum(target_ratio), 0) from public.pia_asset_classes where investment_id = v_id)
-        <> (case v_kind when 'active' then 0 else 100 end) then
-        raise exception '목표 비중의 합이 100%%가 아니거나 자산군이 다른 곳에서 바뀌었습니다. 새로고침한 뒤 다시 저장해 주세요.';
+        not between (case v_kind when 'active' then 0 else 100 - coalesce(p_rank_shift_pct, 0) end)
+                and (case v_kind when 'active' then 0 else 100 end) then
+        raise exception '목표 비중의 합이 맞지 않거나 자산군이 다른 곳에서 바뀌었습니다. 새로고침한 뒤 다시 저장해 주세요.';
+    end if;
+    if p_rank_shift_pct is not null and (
+        select count(rank_role) <> 3 or count(distinct rank_role) <> 3
+        from public.pia_asset_classes where investment_id = v_id
+    ) then
+        raise exception '순위를 비교할 주식, 금, 국채 10년 자산군이 하나씩 있어야 합니다.';
     end if;
 
     if (
@@ -556,7 +591,7 @@ revoke all
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
        public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions, public.pia_rebuys
     from anon;
-revoke all on public.pia_notify_settings from anon, authenticated;
+revoke all on public.pia_notify_settings, public.pia_rankings from anon, authenticated;
 revoke execute on function public.pia_track_rebuy() from public, anon;
 revoke execute on function public.pia_apply_sync(bigint, jsonb, jsonb) from public, anon;
 revoke execute on function public.pia_record_daily(jsonb) from public, anon;
@@ -565,7 +600,7 @@ revoke execute on function public.pia_apply_transactions(bigint, date, date, jso
 revoke execute on function public.pia_cash_flows() from public, anon;
 revoke execute on function public.pia_inherit_classes(bigint) from public, anon;
 revoke execute on function
-    public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, numeric, numeric, jsonb, jsonb)
+    public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, numeric, numeric, numeric, jsonb, jsonb)
     from public, anon;
 
 grant usage on schema public to authenticated;
@@ -573,6 +608,7 @@ grant select, insert, update, delete
     on public.pia_accounts, public.pia_investments, public.pia_asset_classes, public.pia_holdings,
        public.pia_daily_snapshots, public.pia_transactions, public.pia_push_subscriptions, public.pia_rebuys
     to authenticated;
+grant select on public.pia_rankings to authenticated;
 grant execute on function public.pia_apply_sync(bigint, jsonb, jsonb) to authenticated;
 grant execute on function public.pia_record_daily(jsonb) to authenticated, service_role;
 grant execute on function public.pia_daily_history() to authenticated;
@@ -580,7 +616,7 @@ grant execute on function public.pia_apply_transactions(bigint, date, date, json
 grant execute on function public.pia_cash_flows() to authenticated;
 grant execute on function public.pia_inherit_classes(bigint) to authenticated;
 grant execute on function
-    public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, numeric, numeric, jsonb, jsonb)
+    public.pia_save_investment(bigint, text, text, numeric, numeric, numeric, numeric, numeric, numeric, jsonb, jsonb)
     to authenticated;
 
 -- 알림 함수(pia-notify)가 쓰는 서버 전용 역할. 모든 사용자의 투자를 확인해야 하므로 RLS 를 거치지 않는다.
@@ -589,10 +625,11 @@ grant select on public.pia_accounts, public.pia_investments, public.pia_asset_cl
     to service_role;
 grant update (is_notified) on public.pia_rebuys to service_role;
 grant update (price, price_updated_at) on public.pia_holdings to service_role;
-grant update (notified_reason) on public.pia_investments to service_role;
+grant update (notified_reason, notified_rank) on public.pia_investments to service_role;
 grant select, insert, update on public.pia_daily_snapshots to service_role;
 grant select, delete on public.pia_push_subscriptions to service_role;
 grant select, update on public.pia_notify_settings to service_role;
+grant select, insert on public.pia_rankings to service_role;
 
 -- ── 예약 작업 ─────────────────────────────────────────────────
 -- 매일 한국 시간 10시와 22시에 알림 함수를 부른다. PC 가 꺼져 있어도 동작한다.

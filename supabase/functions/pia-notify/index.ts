@@ -10,12 +10,14 @@
  */
 
 import { ratePerUnit } from "../../../public/core/currency.js";
-import { koreanDate } from "../../../public/core/dates.js";
+import { koreanDate, lastMonth } from "../../../public/core/dates.js";
 import { buildSnapshot, symbolsOf } from "../../../public/core/snapshot.js";
-import { fetchQuotes, fetchRates } from "../pia-quotes/market.js";
+import { rankMonths } from "../../../public/core/ranking.js";
+import { BROWSER_HEADERS, fetchQuotes, fetchRates } from "../pia-quotes/market.js";
 import { signedInUser } from "../pia-quotes/session.js";
-import { remove, rpc, select, update } from "./database.js";
+import { insert, remove, rpc, select, update } from "./database.js";
 import { noticeFor, rebuyNoticeFor } from "./notice.js";
+import { REFERENCES, chartUrl, combineGrowths, monthlyGrowths, parseChart } from "./rankData.js";
 import { buildPush, createSigningKey, isPushEndpoint, publicKeyOf } from "./webpush.js";
 
 const CORS = {
@@ -26,6 +28,7 @@ const CORS = {
 
 const CONTACT = "https://github.com/Markias21/Andys_PIA"; // 푸시 서비스가 문제를 알릴 때 쓰는 주소
 const PUSH_TIMEOUT_MS = 10_000;
+const CHART_TIMEOUT_MS = 10_000;
 const GONE = new Set([404, 410]); // 사용자가 알림을 끄거나 앱을 지워 없어진 구독
 const TEST_MESSAGE = {
   title: "Andys PIA",
@@ -72,13 +75,18 @@ async function prepare() {
 /* ── 투자 확인 ──────────────────────────────────────────────── */
 
 async function checkAll(signingKey: object) {
+  // 순위를 정하지 못해도 평가액 기록과 다른 알림은 계속한다. 순위를 쓰는 투자는 주문안을 멈추고 그 사실을 알린다.
+  const rankings = await loadRankings().catch((failure) => {
+    console.error(failure);
+    return [];
+  });
   const accounts = await select("pia_accounts", { select: "*" });
   const devices = await select("pia_push_subscriptions", { select: "*" });
   let sent = 0;
   for (const userId of new Set<string>(accounts.map((account: Row) => account.user_id))) {
     const isOwn = (row: Row) => row.user_id === userId;
     try {
-      sent += await checkUser(userId, accounts.filter(isOwn), devices.filter(isOwn), signingKey);
+      sent += await checkUser(userId, accounts.filter(isOwn), devices.filter(isOwn), rankings, signingKey);
     } catch (failure) {
       // 한 사람의 문제로 나머지 사람의 알림까지 멈추지 않는다.
       console.error(failure);
@@ -87,26 +95,49 @@ async function checkAll(signingKey: object) {
   return sent;
 }
 
-async function checkUser(userId: string, accounts: Row[], devices: Row[], signingKey: object) {
+/** 지난달 말의 순위. 아직 없으면 시세를 받아 정하고 적는다. 한 달에 한 번만 정하므로 그달에는 바뀌지 않는다. */
+async function loadRankings() {
+  const month = lastMonth(koreanDate(new Date()));
+  const saved = await select("pia_rankings", { select: "month,leader,laggard,details", month: `eq.${month}` });
+  if (saved.length > 0) return saved;
+
+  const codes = Object.values(REFERENCES).flat();
+  const growths = await Promise.all(codes.map(async (code) => [code, monthlyGrowths(parseChart(await loadChart(code)), month)] as const));
+  const combined = combineGrowths(new Map(growths));
+  const ranking = rankMonths(combined.months, combined.growths).at(-1);
+  if (ranking?.month !== month) throw new Error("순위를 정할 만큼 시세가 쌓이지 않았습니다.");
+  await insert("pia_rankings", [ranking]);
+  return [ranking];
+}
+
+async function loadChart(code: string) {
+  const response = await fetch(chartUrl(code), { headers: BROWSER_HEADERS, signal: AbortSignal.timeout(CHART_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`순위를 정할 시세를 받지 못했습니다. (${code}, ${response.status})`);
+  return response.json();
+}
+
+async function checkUser(userId: string, accounts: Row[], devices: Row[], rankings: Row[], signingKey: object) {
   const investments = await select("pia_investments", {
-    select: "id,name,kind,warning_pct::text,warning_above_pct::text,caution_pct::text,caution_above_pct::text,cash_limit_pct::text,notified_reason",
+    select: "id,name,kind,warning_pct::text,warning_above_pct::text,caution_pct::text,caution_above_pct::text,cash_limit_pct::text,rank_shift_pct::text,notified_reason,notified_rank",
     kind: "eq.passive",
     user_id: `eq.${userId}`,
   });
-  const snapshot = await loadSnapshot(accounts, investments);
+  const snapshot = await loadSnapshot(accounts, investments, rankings);
   // 추이를 남기지 못해도 알림은 보낸다.
   await recordToday(snapshot.accounts).catch(console.error);
   if (devices.length === 0) return 0;
 
-  const lastReasons = new Map<number, any>(investments.map((row: Row) => [row.id, row.notified_reason]));
+  const lastNotices = new Map<number, any>(
+    investments.map((row: Row) => [row.id, { reason: row.notified_reason, rank: row.notified_rank }]),
+  );
   let sent = 0;
   for (const investment of snapshot.investments) {
-    const notified = lastReasons.get(investment.id);
-    const { reason, message } = noticeFor(investment, notified);
+    const notified = lastNotices.get(investment.id);
+    const { reason, rank, message } = noticeFor(investment, notified);
     const delivered = message === null ? 0 : await push(devices, message, signingKey);
     // 한 기기에도 보내지 못했으면 적지 않는다. 다음 확인 때 다시 보낸다.
-    if (reason !== notified && (message === null || delivered > 0)) {
-      await update("pia_investments", { id: `eq.${investment.id}` }, { notified_reason: reason });
+    if ((reason !== notified.reason || rank !== notified.rank) && (message === null || delivered > 0)) {
+      await update("pia_investments", { id: `eq.${investment.id}` }, { notified_reason: reason, notified_rank: rank });
     }
     sent += delivered;
   }
@@ -134,12 +165,12 @@ async function recordToday(accounts: Row[]) {
 }
 
 /** 새 시세를 받아 저장하고, 앱과 같은 계산으로 현황을 만든다. */
-async function loadSnapshot(accounts: Row[], investments: Row[]) {
+async function loadSnapshot(accounts: Row[], investments: Row[], rankings: Row[]) {
   const classes =
     investments.length === 0
       ? []
       : await select("pia_asset_classes", {
-          select: "id,investment_id,name,target_ratio::text,expected_return",
+          select: "id,investment_id,name,target_ratio::text,expected_return,rank_role",
           investment_id: `in.(${investments.map(({ id }) => id)})`,
           order: "position,id",
         });
@@ -161,7 +192,7 @@ async function loadSnapshot(accounts: Row[], investments: Row[]) {
           holding_id: `in.(${before.map(({ id }: Row) => id)})`,
         });
   const assemble = (holdings: Row[], rates: Map<string, any>) =>
-    buildSnapshot({ accounts, holdings, investments, classes, rebuys, history: [], cashFlows: null }, rates);
+    buildSnapshot({ accounts, holdings, investments, classes, rebuys, rankings, history: [], cashFlows: null }, rates);
 
   const currencies = [...new Set(before.map(({ currency }: Row) => currency))];
   const [quotes, rates] = await Promise.all([

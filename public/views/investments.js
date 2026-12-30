@@ -4,6 +4,7 @@ import { donut, gapBar, legend } from "../chart.js";
 import { labelOf } from "../core/currency.js";
 import { ZERO, abs, compare, isZero } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
+import { RANK_ROLES, rankLabel } from "../core/ranking.js";
 import { OVERSEAS } from "../core/taxRules.js";
 import {
   backLink,
@@ -23,6 +24,7 @@ import {
   selectInput,
 } from "../ui.js";
 import { mergedHoldingsCard } from "./mergedHoldings.js";
+import { dataTable } from "./tactics/shared.js";
 import { trendCard } from "./trend.js";
 
 /** 액티브 투자에는 비중의 상태가 없으므로 종류를 보여준다. */
@@ -105,6 +107,7 @@ function details(investment, base) {
   if (investment.unknownReason === "rate") return banner(investment, base);
   return [
     banner(investment, base),
+    investment.rank?.ranking && rankCard(investment),
     ratioCard(investment),
     cashCard(investment, accounts),
     itemsCard(investment, accounts, base),
@@ -114,6 +117,7 @@ function details(investment, base) {
 
 const UNKNOWN_TEXT = {
   rate: "환율을 가져오지 못한 자산이 있어 비중을 계산하지 않았습니다. 잠시 뒤 다시 열어 주세요.",
+  ranking: "지난달 말의 강한 자산을 아직 확인하지 못해 주문안을 만들지 않았습니다. 순위는 매일 오전 10시와 오후 10시에 확인합니다.",
   account: "아직 잔고를 읽지 못한 계좌가 있어 주문안을 만들지 않았습니다. PC 실행기를 확인해 주세요.",
 };
 
@@ -149,6 +153,29 @@ function levelText(level, classes) {
   return classes.some((item) => item.alertLevel === "warning")
     ? "비중이 목표에서 크게 벗어났습니다. 아래 주문안대로 리밸런싱해 주세요."
     : "투자하지 않은 현금이 많습니다. 아래 주문안대로 매수해 주세요.";
+}
+
+/** 이번 달의 순위와, 그에 따라 달라진 목표 비중 */
+function rankCard({ rank: { shiftPct, ranking }, classes }) {
+  const periods = ["3", "6", "12"];
+  const placeOf = (code) => (code === ranking.leader ? " (1위)" : code === ranking.laggard ? " (꼴찌)" : "");
+  const changed = classes.filter((item) => compare(item.baseRatio, item.targetRatio) !== 0);
+  return card(
+    titleWithHelp("이번 달의 강한 자산", "강한 자산에 더하기"),
+    el("p", { text: `1위인 ${rankLabel(ranking.leader)}의 목표에 ${plainNumber(shiftPct)}%p를 더했습니다.` }),
+    el("p", {
+      class: "hint",
+      text: changed.map((item) => `${item.name} ${plainNumber(item.baseRatio)}% → ${plainNumber(item.targetRatio)}%`).join(" · "),
+    }),
+    dataTable(
+      [`${Number(ranking.month.slice(5))}월 말 기준`, ...periods.map((months) => `${months}개월`), "점수"],
+      RANK_ROLES.map(({ code, label }) => ({
+        isCurrent: code === ranking.leader,
+        cells: [`${label}${placeOf(code)}`, ...periods.map((months) => `${Number(ranking.details[code].returns[months]).toFixed(1)}%`), Number(ranking.details[code].score).toFixed(1)],
+      })),
+      "자산별 최근 수익률과 점수",
+    ),
+  );
 }
 
 function ratioCard({ classes }) {

@@ -3,10 +3,11 @@
 import { isAccountKind, isBroker, isIsaType } from "./accounts.js";
 import { BASE_CURRENCY, isSupportedCurrency, labelOf } from "./currency.js";
 import { koreanDate } from "./dates.js";
-import { ZERO, compare, dec, isDecimal, sum } from "./decimal.js";
+import { ZERO, compare, dec, isDecimal, isZero, sum } from "./decimal.js";
 import { ValidationError } from "./errors.js";
 import { isInvestmentKind } from "./investments.js";
 import { isExpectedReturn } from "./placement.js";
+import { RANK_ROLES, isRankRole, leastTargetTotal } from "./ranking.js";
 import { MAX_ABOVE_PCT, MAX_BELOW_PCT, roundRatio } from "./rebalance.js";
 
 export const MAX_ASSET_CLASSES = 10;
@@ -76,7 +77,7 @@ export function normalizeHolding(input) {
 /**
  * 액티브 투자는 이름과 계좌만 쓰므로 자산군은 비우고 이탈 기준은 기본값으로 둔다.
  * @param {{name, kind, accountIds: number[], warningPct: {below, above}, cautionPct: {below, above}, cashLimitPct,
- *          classes: {id?: number, name, targetRatio}[]}} input
+ *          rankShiftPct: unknown | null, classes: {id?: number, name, targetRatio, rankRole}[]}} input rankShiftPct 가 null 이면 목표 비중을 그대로 쓴다
  */
 export function normalizeInvestment(input) {
   if (!isInvestmentKind(input?.kind)) throw new ValidationError("투자의 종류를 골라 주세요.");
@@ -86,6 +87,7 @@ export function normalizeInvestment(input) {
     return {
       ...base,
       classes: [],
+      rankShiftPct: null,
       warningPct: thresholdRange(DEFAULT_WARNING_PCT, "경고 기준"),
       cautionPct: thresholdRange(DEFAULT_CAUTION_PCT, "주의 기준"),
       cashLimitPct: dec(DEFAULT_CASH_LIMIT_PCT),
@@ -98,11 +100,13 @@ export function normalizeInvestment(input) {
     throw new ValidationError(`자산군은 최대 ${MAX_ASSET_CLASSES}개까지 만들 수 있습니다.`);
   }
 
+  const rankShiftPct = (input.rankShiftPct ?? null) === null ? null : threshold(input.rankShiftPct, "강한 자산에 더하는 폭", HUNDRED);
   const classes = rows.map((row) => ({
     id: row.id ?? null,
     name: text(row?.name, "자산군 이름", CLASS_NAME_LENGTH),
     targetRatio: ratio(row?.targetRatio),
     expectedReturn: isExpectedReturn(row?.expectedReturn) ? row.expectedReturn : null,
+    rankRole: rankShiftPct !== null && isRankRole(row?.rankRole) ? row.rankRole : null,
   }));
   if (new Set(classes.map((row) => row.name)).size !== classes.length) {
     throw new ValidationError("자산군 이름은 중복될 수 없습니다.");
@@ -111,8 +115,17 @@ export function normalizeInvestment(input) {
     throw new ValidationError("현금은 자동으로 들어가므로 자산군으로 만들지 않아도 됩니다.");
   }
   const total = sum(classes.map((row) => row.targetRatio));
-  if (compare(total, HUNDRED) !== 0) {
-    throw new ValidationError(`목표 비중의 합은 100%여야 합니다. (현재 ${total}%)`);
+  const least = leastTargetTotal(rankShiftPct);
+  if (compare(total, HUNDRED) > 0 || compare(total, least) < 0) {
+    const allowed = rankShiftPct === null ? "100%여야" : `${Number(least)}%에서 100% 사이여야`;
+    throw new ValidationError(`목표 비중의 합은 ${allowed} 합니다. (현재 ${total}%)`);
+  }
+  if (rankShiftPct !== null) {
+    for (const { code, label } of RANK_ROLES) {
+      const matched = classes.filter(({ rankRole }) => rankRole === code);
+      if (matched.length !== 1) throw new ValidationError(`순위에서 '${label}'을 맡을 자산군을 하나만 정해 주세요. (현재 ${matched.length}개)`);
+      if (isZero(matched[0].targetRatio)) throw new ValidationError(`'${matched[0].name}'의 목표 비중은 0%보다 커야 합니다.`);
+    }
   }
 
   const warningPct = thresholdRange(input?.warningPct, "경고 기준");
@@ -121,7 +134,7 @@ export function normalizeInvestment(input) {
     throw new ValidationError("주의 기준은 경고 기준보다 클 수 없습니다.");
   }
   const cashLimitPct = threshold(input?.cashLimitPct, "현금 알림 기준", HUNDRED);
-  return { ...base, classes, warningPct, cautionPct, cashLimitPct };
+  return { ...base, classes, rankShiftPct, warningPct, cautionPct, cashLimitPct };
 }
 
 /* ── 공통 ───────────────────────────────────────────────────── */

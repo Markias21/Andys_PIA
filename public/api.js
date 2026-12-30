@@ -23,7 +23,7 @@ export const api = {
 
   async loadSnapshot() {
     // NUMERIC 을 JSON 숫자로 받으면 부동소수점을 거치므로 문자열로 바꿔 받는다.
-    const [accounts, holdings, investments, classes, rebuys, history, cashFlows] = await Promise.all([
+    const [accounts, holdings, investments, classes, rebuys, rankings, history, cashFlows] = await Promise.all([
       select("pia_accounts", { select: "*", order: "id" }),
       select("pia_holdings", {
         select:
@@ -32,22 +32,23 @@ export const api = {
         order: "kind.desc,id",
       }),
       select("pia_investments", {
-        select: "id,name,kind,warning_pct::text,warning_above_pct::text,caution_pct::text,caution_above_pct::text,cash_limit_pct::text",
+        select: "id,name,kind,warning_pct::text,warning_above_pct::text,caution_pct::text,caution_above_pct::text,cash_limit_pct::text,rank_shift_pct::text",
         order: "id",
       }),
       select("pia_asset_classes", {
-        select: "id,investment_id,name,target_ratio::text,expected_return",
+        select: "id,investment_id,name,target_ratio::text,expected_return,rank_role",
         order: "position,id",
       }),
       select("pia_rebuys", {
         select: "holding_id,held_quantity::text,sell_quantity::text,planned_on,sold_on,bought_on,is_notified",
         order: "holding_id",
       }),
+      select("pia_rankings", { select: "month,leader,laggard,details", order: "month.desc", limit: "1" }),
       optional("pia_daily_history", []),
       optional("pia_cash_flows", null),
     ]);
     const rates = await loadRates(holdings.map((holding) => holding.currency));
-    return buildSnapshot({ accounts, holdings, investments, classes, rebuys, history, cashFlows }, rates);
+    return buildSnapshot({ accounts, holdings, investments, classes, rebuys, rankings, history, cashFlows }, rates);
   },
 
   /** 거래내역 한 쪽. 최근 것부터 준다. */
@@ -122,7 +123,7 @@ export const api = {
   },
 
   async saveInvestment(id, input) {
-    const { name, kind, accountIds, warningPct, cautionPct, cashLimitPct, classes } = normalizeInvestment(input);
+    const { name, kind, accountIds, warningPct, cautionPct, cashLimitPct, rankShiftPct, classes } = normalizeInvestment(input);
     return rpc("pia_save_investment", {
       p_id: id,
       p_name: name,
@@ -133,11 +134,13 @@ export const api = {
       p_caution_pct: cautionPct.below,
       p_caution_above_pct: cautionPct.above,
       p_cash_limit_pct: cashLimitPct,
+      p_rank_shift_pct: rankShiftPct,
       p_classes: classes.map((row) => ({
         id: row.id,
         name: row.name,
         target_ratio: row.targetRatio,
         expected_return: row.expectedReturn,
+        rank_role: row.rankRole,
       })),
     });
   },

@@ -22,8 +22,8 @@ import {
   searchUrl,
 } from "./naver.js";
 
-// 네이버는 사람이 쓰는 브라우저를 기대한다. 기본 UA 로는 403 이 온다.
-const BROWSER_HEADERS = {
+// 네이버는 사람이 쓰는 브라우저를 기대한다. 기본 UA 로는 403 이 온다. 순위를 정할 때 쓰는 야후도 같다.
+export const BROWSER_HEADERS = {
   "User-Agent":
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
   Accept: "application/json",

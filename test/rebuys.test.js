@@ -30,6 +30,7 @@ function snapshotOf(rebuy, quantity, usToday = "2026-12-24") {
       history: [],
       cashFlows: null,
       rebuys: rebuy ? [rebuy] : [],
+      rankings: [],
     },
     RATES,
     "2026-12-26",

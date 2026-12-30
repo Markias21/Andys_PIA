@@ -1,40 +1,47 @@
 /**
  * 투자 하나에 대해 지금 알릴 것이 있는지, 무엇이라고 알릴지 정한다. 저장소나 네트워크에 의존하지 않는다.
  *
- * 같은 상태는 한 번만 알린다. 마지막으로 알린 이유(notified)를 투자에 적어 두고 비교한다.
+ * 같은 상태는 한 번만 알린다. 마지막으로 알린 이유와 순위(notified)를 투자에 적어 두고 비교한다.
  */
 
 import { isZero } from "../../../public/core/decimal.js";
+import { rankLabel } from "../../../public/core/ranking.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ITEMS = 4; // 알림에 적는 자산군과 종목 수. 나머지는 앱에서 본다
 const MAX_ORDERS = 6;
 
-/** @typedef {"warning" | "undecided" | "unpriced"} Reason */
+/** @typedef {"warning" | "undecided" | "unpriced" | "ranking"} Reason */
 
 /**
  * @param {object} investment buildSnapshot 이 만든 패시브 투자
- * @param {Reason | null} notified 마지막으로 알린 이유
- * @returns {{reason: Reason | null, message: {title: string, body: string, path: string} | null}}
- *          reason 은 투자에 새로 적을 값이다. message 가 있으면 보낸 뒤에 적는다.
+ * @param {{reason: Reason | null, rank: string | null}} notified 마지막으로 알린 이유와 순위
+ * @returns {{reason: Reason | null, rank: string | null, message: {title: string, body: string, path: string} | null}}
+ *          reason 과 rank 는 투자에 새로 적을 값이다. message 가 있으면 보낸 뒤에 적는다.
  */
 export function noticeFor(investment, notified, now = Date.now()) {
   const unpriced = unpricedHoldings(investment, now);
   const reason = reasonFor(investment, unpriced);
+  // 주문안을 만들 수 없으면 순위가 바뀐 것은 나중에 알린다.
+  const rank = investment.level === "unknown" ? notified.rank : rankKey(investment);
+  const isSwitched = rank !== null && notified.rank !== null && rank !== notified.rank;
 
   if (reason === null) {
     // 환율처럼 잠시 모르는 값 때문이면 판단을 미룬다. '주의' 는 경고의 경계를 오가며 되풀이해 알리지 않도록 그대로 둔다.
-    const isUnclear = investment.level === "unknown" || (notified === "warning" && investment.level === "caution");
-    return { reason: isUnclear ? notified : null, message: null };
+    const isUnclear = investment.level === "unknown" || (notified.reason === "warning" && investment.level === "caution");
+    return { reason: isUnclear ? notified.reason : null, rank, message: isSwitched ? switchedMessage(investment, { now }) : null };
   }
-  if (reason === notified) return { reason, message: null };
+  if (reason === notified.reason && !isSwitched) return { reason, rank, message: null };
 
-  const describe = { warning: warningMessage, undecided: undecidedMessage, unpriced: unpricedMessage }[reason];
-  return { reason, message: describe(investment, { unpriced, now }) };
+  const describe = { warning: isSwitched ? switchedMessage : warningMessage, undecided: undecidedMessage, unpriced: unpricedMessage, ranking: rankingMessage }[reason];
+  return { reason, rank, message: describe(investment, { unpriced, now }) };
 }
 
+/** 1위와 꼴찌 중 하나만 바뀌어도 목표 비중이 달라진다. */
+const rankKey = ({ rank }) => (rank?.ranking ? `${rank.ranking.leader}>${rank.ranking.laggard}` : null);
+
 function reasonFor({ level, unknownReason }, unpriced) {
-  if (unknownReason === "undecided") return "undecided";
+  if (unknownReason === "undecided" || unknownReason === "ranking") return unknownReason;
   if (unpriced.length > 0) return "unpriced";
   return level === "warning" ? "warning" : null;
 }
@@ -87,6 +94,32 @@ function warningMessage(investment, { now }) {
       .filter(Boolean)
       .join("\n"),
     path: `investments/${investment.id}`,
+  };
+}
+
+/** 순위가 바뀌면 목표 비중도 바뀐다. 비중이 이미 가까우면 거래하지 않아도 된다. */
+function switchedMessage(investment, { now }) {
+  const { leader, laggard } = investment.rank.ranking;
+  return {
+    title: `'${investment.name}'의 강한 자산이 바뀌었습니다`,
+    body: [
+      `1위 ${rankLabel(leader)}, 꼴찌 ${rankLabel(laggard)}`,
+      `새 목표: ${summarize(investment.classes.map((item) => `${item.name} ${Number(item.targetRatio)}%`))}`,
+      ...(investment.level === "warning" ? orderLines(investment) : ["비중이 경고 기준 안이라 아직 거래하지 않아도 됩니다."]),
+      investment.level === "warning" && needsMoney(investment.plan) && "환전하거나 계좌로 옮길 돈이 있습니다. 앱에서 순서를 확인해 주세요.",
+      oldBalance(investment.accounts, now),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    path: `investments/${investment.id}`,
+  };
+}
+
+function rankingMessage({ id, name }) {
+  return {
+    title: `'${name}'의 강한 자산을 확인하지 못했습니다`,
+    body: "지난달 말의 시세를 받지 못해 목표 비중을 정하지 못했습니다. 다음 확인 때 다시 시도하며, 그때까지 거래하지 마세요.",
+    path: `investments/${id}`,
   };
 }
 

@@ -42,6 +42,7 @@ function rows(holdings) {
     history: [],
     cashFlows: [],
     rebuys: [],
+    rankings: [],
   };
 }
 
@@ -371,4 +372,43 @@ test("투자의 이탈 기준은 아래쪽과 위쪽을 따로 읽어 판정한�
   assert.deepEqual(levels({}), ["caution", "caution"]);
   assert.deepEqual(levels({ warning_pct: "15", warning_above_pct: "30", caution_above_pct: "20" }), ["ok", "warning"]);
   assert.deepEqual(levels({ warning_pct: "30", caution_pct: "20", warning_above_pct: "15", caution_above_pct: "10" }), ["warning", "ok"]);
+});
+
+test("강한 자산에 더하는 투자는 지난달의 순위로 목표를 옮기고, 순위를 모르면 주문안을 만들지 않는다", () => {
+  const data = rows([holding(1, 1, 10, "60", "10000"), holding(2, 1, 11, "20", "10000"), holding(3, 1, 12, "20", "10000")]);
+  data.investments[0].rank_shift_pct = "20";
+  data.classes = [["주식", "60", "stock"], ["금", "15", "gold"], ["국채 10년", "15", "bond10"]].map(([name, ratio, role], index) => ({
+    id: 10 + index, investment_id: 1, name, target_ratio: ratio, rank_role: role,
+  }));
+  const investmentOn = (today) => buildSnapshot(data, RATES, today).investments[0];
+  data.rankings = [{ month: "2026-12", leader: "bond10", laggard: "gold", details: {} }];
+
+  const investment = investmentOn("2027-01-02");
+  assert.deepEqual(investment.classes.map((item) => Number(item.targetRatio)), [60, 5, 35]);
+  assert.deepEqual(investment.classes.map((item) => Number(item.baseRatio)), [60, 15, 15]);
+  assert.deepEqual([investment.level, investment.unknownReason], ["warning", null]);
+  assert.ok(investment.plan.orders.length > 0);
+
+  const later = investmentOn("2027-02-01"); // 1월 말의 순위가 아직 없다
+  assert.deepEqual([later.level, later.unknownReason, later.plan], ["unknown", "ranking", null]);
+});
+
+test("강한 자산에 더하는 투자는 비중을 덜 채울 수 있고, 비교할 세 자산이 하나씩 있어야 한다", () => {
+  const input = (ratios, extra = {}, roles = ["stock", "gold", "bond10", "none"]) => ({
+    name: "장기", kind: "passive", accountIds: [1], rankShiftPct: "20", cashLimitPct: "5",
+    warningPct: { below: "20", above: "20" }, cautionPct: { below: "10", above: "10" },
+    classes: ratios.map((targetRatio, index) => ({ name: `자산 ${index}`, targetRatio, rankRole: roles[index] })),
+    ...extra,
+  });
+  const saved = normalizeInvestment(input(["50", "15", "15", "10"]));
+  assert.equal(saved.rankShiftPct.toString(), "20.00");
+  assert.deepEqual(saved.classes.map(({ rankRole }) => rankRole), ["stock", "gold", "bond10", null]);
+  normalizeInvestment(input(["40", "15", "15", "10"]));
+
+  assert.throws(() => normalizeInvestment(input(["39", "15", "15", "10"])), /80%에서 100%/);
+  assert.throws(() => normalizeInvestment(input(["61", "15", "15", "10"])), /80%에서 100%/);
+  assert.throws(() => normalizeInvestment(input(["50", "15", "15", "10"], { rankShiftPct: null })), /100%여야/);
+  assert.throws(() => normalizeInvestment(input(["50", "15", "15", "10"], {}, ["stock", "gold", "gold", "none"])), /'금'.*2개/);
+  assert.throws(() => normalizeInvestment(input(["75", "0", "15", "10"])), /0%보다/);
+  assert.equal(normalizeInvestment(input(["60", "15", "15", "10"], { rankShiftPct: null })).classes[0].rankRole, null);
 });
