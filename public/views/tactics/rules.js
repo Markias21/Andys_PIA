@@ -19,6 +19,7 @@ import {
 } from "../../core/tactics.js";
 import { plotLegend, scatterPlot } from "../../plots.js";
 import { card, el, help } from "../../ui.js";
+import { mixesCard } from "./mixes.js";
 import { dataTable, rate, ratio, scenarioPicker, segmented, small } from "./shared.js";
 
 const FORMATS = { sharpe: ratio, cagr: rate, mdd: (value) => rate(value, 1) };
@@ -52,6 +53,7 @@ export function rulesScreen(data, tools) {
       ...[
         methodCard(measure, combo),
         dotsCard(strategyDots(data, combo, tools.currentScenario(), period.years)),
+        mixesCard(measure, tools, combo),
         gridCard(measure, combo),
         listCard(measure, combo),
         momentumCard(measure, combo),

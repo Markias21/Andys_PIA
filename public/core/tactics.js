@@ -454,6 +454,29 @@ export function strategyDots(data, combo, scenario, years) {
   return { base: measureOf(null), groups: groups.filter(({ dots }) => dots.length > 0) };
 }
 
+/** 비중별 비교에 쓰는 비중. 주식이 많은 것부터 적는다. */
+const MIXES = [
+  [80, 10, 10, 0, 0],
+  [70, 10, 10, 10, 0],
+  [60, 20, 20, 0, 0],
+  [60, 10, 20, 10, 0],
+  [60, 0, 40, 0, 0],
+  [50, 20, 20, 10, 0],
+  [50, 15, 15, 10, 10],
+  [50, 10, 30, 10, 0],
+  [40, 20, 20, 20, 0],
+  [30, 20, 30, 20, 0],
+  [25, 25, 25, 25, 0],
+];
+
+/** 지금 비중이 목록에 없으면 맨 앞에 넣는다. */
+export function mixesToCompare({ weights }) {
+  return MIXES.some((mix) => weightsText(mix) === weightsText(weights)) ? MIXES : [weights, ...MIXES];
+}
+
+/** 비중별 비교에서 더해 볼 추세 전략. 지금 조합이 쓰지 않으면 강한 자산으로 옮기는 전략의 기본 설정이다. */
+export const strategyToCompare = ({ momentum }) => (momentum.kind === "off" ? { ...WITHOUT_MOMENTUM, kind: "rank" } : momentum);
+
 const ALL_STOCK = [100, 0, 0, 0, 0];
 const STOCK_AND_BOND = [60, 0, 40, 0, 0];
 

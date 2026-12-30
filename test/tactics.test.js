@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, findMomentums, isSameCombo, methodsToCompare, momentumGrid, momentumName, momentumsToCompare, parseCombo, summarizeMomentums, rulesToCompare } from "../public/core/tactics.js";
+import { DEFAULT_COMBO, bandGrid, comboName, exposureName, findMixes, findMomentums, isSameCombo, methodsToCompare, mixesToCompare, momentumGrid, momentumName, momentumsToCompare, parseCombo, summarizeMomentums, rulesToCompare, strategyToCompare } from "../public/core/tactics.js";
 import { logTicks, niceTicks } from "../public/plots.js";
 
 const withChanges = (changes) => parseCombo({ ...DEFAULT_COMBO, ...changes });
@@ -178,4 +178,16 @@ test("약한 자산부터 줄이기는 다수결로 주식을 늘릴 때만 남�
   }
   const compared = momentumsToCompare(weak({}).momentum);
   assert.deepEqual([compared[1].source, compared[2].source], ["weak", "even"]);
+});
+
+test("비중별 비교의 비중은 모두 올바르고, 지금 비중과 지금 전략을 따른다", () => {
+  const mixes = mixesToCompare(DEFAULT_COMBO);
+  for (const weights of mixes) assert.equal(withChanges({ weights }).problem, null);
+  assert.equal(new Set(mixes.map(String)).size, mixes.length);
+  const own = withChanges({ weights: [55, 15, 15, 15, 0] }).combo;
+  assert.deepEqual(mixesToCompare(own), [own.weights, ...mixes]);
+
+  assert.equal(momentumName(strategyToCompare(DEFAULT_COMBO)), "강한 자산 여러 기간");
+  const { momentum } = withMomentum({ up: "0", down: "30" }).combo;
+  assert.equal(strategyToCompare({ momentum }), momentum);
 });

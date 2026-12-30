@@ -1209,6 +1209,52 @@ progress {
 .plot__target {
   border-color: var(--text-primary);
 }
+/* 비중마다 두 점을 이어 보여주는 줄 */
+.range-rows {
+  margin-top: 12px;
+}
+
+.range-rows__row {
+  display: grid;
+  grid-template-columns: 7.4em 1fr 9.6em;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.range-rows__row--current {
+  font-weight: 700;
+}
+
+.range-rows__track {
+  position: relative;
+  height: 12px;
+}
+
+.range-rows__line {
+  position: absolute;
+  top: 5px;
+  height: 2px;
+  background: var(--border-strong);
+}
+
+.range-rows__dot {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.range-rows__value {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .plot__axis-name {
   margin: 12px 0 0;
   color: var(--text-muted);
