@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { sum } from "../public/core/decimal.js";
+import { dec, sum } from "../public/core/decimal.js";
 import { alertLevelFor, buildRebalancePlan, holdingValue, totalValue } from "../public/core/rebalance.js";
 
 function position(name, target, current) {
@@ -121,4 +121,12 @@ test("자산이 없는 포트폴리오는 임계치를 줘도 경고하지 않�
   )) {
     assert.equal(row.alertLevel, "ok");
   }
+});
+
+test("목표가 1% 이하인 자산군은 1%p 이상 벗어났을 때만 경고한다", () => {
+  const range = { warning: { below: "20", above: "20" }, caution: { below: "10", above: "10" } };
+  const levels = (target, ratios) => ratios.map((ratio) => alertLevelFor(dec(ratio), dec(target), range));
+  assert.deepEqual(levels("1", ["0", "0.01", "1.99", "2"]), ["warning", "ok", "ok", "warning"]);
+  assert.deepEqual(levels("0", ["0.99", "1"]), ["ok", "warning"]);
+  assert.deepEqual(levels("2", ["1.6", "2.1", "2.2", "2.4"]), ["warning", "ok", "caution", "warning"]);
 });

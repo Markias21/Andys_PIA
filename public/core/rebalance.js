@@ -12,6 +12,10 @@ const RATIO_SCALE = 2; // 비율은 소수점 둘째 자리까지 (%)
 
 const HUNDRED = dec("100");
 
+/** 목표가 1% 이하면 1주만 달라도 상대 비율로는 크게 벗어난다. 그래서 1%p 이상 벗어나야 경고나 주의로 본다. */
+const SMALL_TARGET_PCT = dec("1");
+const SMALL_TARGET_GAP = dec("1");
+
 /** 목표에서 벗어날 수 있는 최대 비율(%). 아래로는 비중이 0% 가 되는 100% 가 끝이다. */
 export const MAX_BELOW_PCT = "100";
 export const MAX_ABOVE_PCT = "1000";
@@ -85,6 +89,7 @@ function actionFor(difference) {
  * 목표 비중에서 얼마나 벗어났는지로 경고/주의 단계를 매긴다.
  * 임계치는 목표 비중에 대한 상대 비율(%)이고, 아래로 벗어날 때와 위로 벗어날 때를 따로 정한다.
  * 예: 목표 50%, 경고 임계치가 아래로 10%, 위로 30% 면 실제 비중이 45% 이하이거나 65% 이상일 때 경고다.
+ * 목표가 SMALL_TARGET_PCT 이하인 자산군은 SMALL_TARGET_GAP 이상 벗어났을 때만 본다.
  *
  * @typedef {{below: unknown, above: unknown}} Range
  * @param {{warning: Range, caution: Range}} thresholds
@@ -96,6 +101,7 @@ export function alertLevelFor(currentRatio, targetRatio, { warning, caution }) {
 
   const side = direction < 0 ? "below" : "above";
   const deviation = direction < 0 ? subtract(ZERO, difference) : difference;
+  if (compare(targetRatio, SMALL_TARGET_PCT) <= 0 && compare(deviation, SMALL_TARGET_GAP) < 0) return "ok";
   const isBeyond = (range) => compare(deviation, divide(multiply(targetRatio, range[side]), HUNDRED, RATIO_SCALE)) >= 0;
   if (isBeyond(warning)) return "warning";
   return isBeyond(caution) ? "caution" : "ok";

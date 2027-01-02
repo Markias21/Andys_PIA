@@ -2,7 +2,7 @@
 
 import { donut, gapBar, legend } from "../chart.js";
 import { labelOf } from "../core/currency.js";
-import { ZERO, abs, compare, isZero } from "../core/decimal.js";
+import { ZERO, abs, compare, isZero, subtract } from "../core/decimal.js";
 import { INVESTMENT_KINDS } from "../core/investments.js";
 import { GOLD_SYMBOL, premiumState } from "../core/premium.js";
 import { RANK_ROLES, guessRankRole, rankLabel } from "../core/ranking.js";
@@ -159,13 +159,14 @@ function levelText(level, classes) {
 }
 
 /** 이번 달의 순위와, 그에 따라 달라진 목표 비중 */
-function rankCard({ rank: { shiftPct, ranking }, classes }) {
+function rankCard({ rank: { ranking }, classes }) {
   const periods = ["3", "6", "12"];
   const placeOf = (code) => (code === ranking.leader ? " (1위)" : code === ranking.laggard ? " (꼴찌)" : "");
   const changed = classes.filter((item) => compare(item.baseRatio, item.targetRatio) !== 0);
+  const leader = classes.find(({ rankRole }) => rankRole === ranking.leader);
   return card(
     titleWithHelp("이번 달의 강한 자산", "강한 자산에 더하기"),
-    el("p", { text: `1위인 ${rankLabel(ranking.leader)}의 목표에 ${plainNumber(shiftPct)}%p를 더했습니다.` }),
+    el("p", { text: `1위인 ${rankLabel(ranking.leader)}의 목표에 ${plainNumber(subtract(leader.targetRatio, leader.baseRatio))}%p를 더했습니다.` }),
     el("p", {
       class: "hint",
       text: changed.map((item) => `${item.name} ${plainNumber(item.baseRatio)}% → ${plainNumber(item.targetRatio)}%`).join(" · "),

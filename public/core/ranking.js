@@ -14,6 +14,7 @@ export const RANK_ROLES = [
   { code: "bond10", label: "국채 10년" },
 ];
 export const DEFAULT_RANK_SHIFT_PCT = "25";
+const LEAST_LAGGARD_PCT = dec("1"); // 꼴찌도 모두 팔지 않고 이만큼은 남긴다
 
 export const isRankRole = (code) => RANK_ROLES.some((role) => role.code === code);
 export const rankLabel = (code) => RANK_ROLES.find((role) => role.code === code).label;
@@ -95,13 +96,15 @@ export const leastTargetTotal = (shiftPct) => (shiftPct === null ? HUNDRED : sub
 
 /**
  * 1위 자산의 목표를 shiftPct 만큼 늘린다. 채우지 않고 남긴 비중을 먼저 넣고, 모자란 만큼만 꼴찌에서 옮긴다.
+ * 꼴찌는 LEAST_LAGGARD_PCT 만큼 남기므로, 1위가 늘어나는 폭은 shiftPct 보다 작을 수 있다.
  * @param {{targetRatio: import("./decimal.js").Dec, rankRole: string | null}[]} classes 세 자산이 모두 있어야 한다
  * @returns 같은 순서의 목표 비중
  */
 export function tiltTargets(classes, shiftPct, { leader, laggard }) {
   const spare = subtract(HUNDRED, sum(classes.map(({ targetRatio }) => targetRatio)));
   const filled = minimum(shiftPct, spare);
-  const moved = minimum(subtract(shiftPct, filled), classes.find(({ rankRole }) => rankRole === laggard)?.targetRatio ?? ZERO);
+  const movable = subtract(classes.find(({ rankRole }) => rankRole === laggard)?.targetRatio ?? ZERO, LEAST_LAGGARD_PCT);
+  const moved = compare(movable, ZERO) > 0 ? minimum(subtract(shiftPct, filled), movable) : ZERO;
   return classes.map(({ targetRatio, rankRole }) => {
     if (rankRole === leader) return add(targetRatio, add(filled, moved));
     return rankRole === laggard ? subtract(targetRatio, moved) : targetRatio;

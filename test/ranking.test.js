@@ -32,9 +32,10 @@ test("남은 비중을 1위에 먼저 넣고, 모자란 만큼만 꼴찌에서 �
     tiltTargets(ratios.map((ratio, index) => ({ targetRatio: dec(ratio), rankRole: ROLES[index] ?? null })), dec(shiftPct), { leader, laggard }).map(Number);
   assert.deepEqual(tilted(["50", "15", "15", "10"], "bond10", "gold"), [50, 5, 35, 10]);
   assert.deepEqual(tilted(["40", "15", "15", "10"], "stock", "gold"), [60, 15, 15, 10]);
-  assert.deepEqual(tilted(["60", "10", "20", "10"], "stock", "gold"), [70, 0, 20, 10]); // 꼴찌는 가진 만큼만 준다
+  assert.deepEqual(tilted(["60", "10", "20", "10"], "stock", "gold"), [69, 1, 20, 10]); // 꼴찌도 1%는 남긴다
   assert.deepEqual(tilted(["55", "7.5", "20", "10"], "gold", "stock"), [42.5, 27.5, 20, 10]);
-  assert.deepEqual(tilted(["50", "15", "15", "10"], "stock", "gold", "25"), [75, 0, 15, 10]);
+  assert.deepEqual(tilted(["50", "15", "15", "10"], "stock", "gold", "25"), [74, 1, 15, 10]);
+  assert.deepEqual(tilted(["60", "0.5", "29.5", "10"], "stock", "gold"), [60, 0.5, 29.5, 10]);
   assert.deepEqual(tilted(["50", "15", "15", "10"], "gold", "stock", "25"), [35, 40, 15, 10]);
 });
 
