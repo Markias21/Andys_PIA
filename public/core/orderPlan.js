@@ -219,13 +219,15 @@ function sellFrom(assetClass, cash, context) {
   const orders = [];
   for (const holding of [...assetClass.holdings].sort(sellOrder(context))) {
     const sellable = wholeQuotient(holding.quantity, 1);
-    const quantity = minimum(wholeQuotient(remaining, unitValue(holding)), sellable);
+    // 금액으로 나누면 평가액을 원 단위로 반올림한 탓에 1주가 남을 수 있으므로, 전부 팔 종목은 수량을 그대로 쓴다.
+    const isAll = compare(remaining, holding.value) >= 0;
+    const quantity = isAll ? sellable : minimum(wholeQuotient(remaining, unitValue(holding)), sellable);
     if (isZero(quantity)) continue;
 
     const order = { ...toOrder("sell", holding, quantity), tax: context.taxes.sell(holding, quantity) };
     orders.push(order);
     cash.change(holding, order.amount);
-    remaining = subtract(remaining, multiply(quantity, unitValue(holding)));
+    remaining = subtract(remaining, order.value);
   }
   return orders;
 }

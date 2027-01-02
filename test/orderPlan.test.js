@@ -376,3 +376,20 @@ test("같은 자산군을 여러 계좌에서 살 수 있으면 ISA 에서 먼�
   assert.deepEqual(brief(plan), ["2 buy ISA ETF 20", "1 buy 일반 ETF 30"]);
   assertNoOverspending(plan, cashHoldings);
 });
+
+test("목표가 0% 인 자산군은 1주도 남기지 않고 팔고, 수량이 0 인 종목으로 다시 살 수 있다", () => {
+  const rowsOf = (goldTarget, gold) => [
+    ["주식", String(90 - goldTarget), [stock(GENERAL, "주식", "400", "20000")]],
+    ["금", String(goldTarget), gold],
+    ["단기채", "10", [stock(GENERAL, "단기채", "100", "10000")]],
+  ];
+  for (let quantity = 1; quantity <= 40; quantity++) {
+    const overseas = stock(GENERAL, "해외 금", String(quantity), "57.913", { currency: "USD", rate: "1391.37" });
+    const listed = stock(GENERAL, "국내 금", String(quantity), "13245");
+    const sells = brief(planOf(rowsOf(0, [overseas, listed]))).filter((line) => /sell .*금/.test(line));
+    assert.deepEqual(sells.sort(), [`1 sell 국내 금 ${quantity}`, `1 sell 해외 금 ${quantity}`]);
+  }
+
+  const plan = planOf(rowsOf(40, [stock(GENERAL, "국내 금", "0", "10000")]));
+  assert.ok(brief(plan).includes("1 buy 국내 금 360")); // 전체 900만 원의 40%
+});

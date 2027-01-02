@@ -28,12 +28,14 @@ test("순위는 같은 수익률을 넣은 백테스트와 모든 달에서 같�
 });
 
 test("남은 비중을 1위에 먼저 넣고, 모자란 만큼만 꼴찌에서 옮긴다", () => {
-  const tilted = (ratios, leader, laggard) =>
-    tiltTargets(ratios.map((ratio, index) => ({ targetRatio: dec(ratio), rankRole: ROLES[index] ?? null })), dec("20"), { leader, laggard }).map(Number);
+  const tilted = (ratios, leader, laggard, shiftPct = "20") =>
+    tiltTargets(ratios.map((ratio, index) => ({ targetRatio: dec(ratio), rankRole: ROLES[index] ?? null })), dec(shiftPct), { leader, laggard }).map(Number);
   assert.deepEqual(tilted(["50", "15", "15", "10"], "bond10", "gold"), [50, 5, 35, 10]);
   assert.deepEqual(tilted(["40", "15", "15", "10"], "stock", "gold"), [60, 15, 15, 10]);
   assert.deepEqual(tilted(["60", "10", "20", "10"], "stock", "gold"), [70, 0, 20, 10]); // 꼴찌는 가진 만큼만 준다
   assert.deepEqual(tilted(["55", "7.5", "20", "10"], "gold", "stock"), [42.5, 27.5, 20, 10]);
+  assert.deepEqual(tilted(["50", "15", "15", "10"], "stock", "gold", "25"), [75, 0, 15, 10]);
+  assert.deepEqual(tilted(["50", "15", "15", "10"], "gold", "stock", "25"), [35, 40, 15, 10]);
 });
 
 test("자산군의 이름으로 순위에서 맡을 자산을 짐작한다", () => {

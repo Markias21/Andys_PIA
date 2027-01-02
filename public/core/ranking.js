@@ -13,7 +13,7 @@ export const RANK_ROLES = [
   { code: "gold", label: "금" },
   { code: "bond10", label: "국채 10년" },
 ];
-export const DEFAULT_RANK_SHIFT_PCT = "20";
+export const DEFAULT_RANK_SHIFT_PCT = "25";
 
 export const isRankRole = (code) => RANK_ROLES.some((role) => role.code === code);
 export const rankLabel = (code) => RANK_ROLES.find((role) => role.code === code).label;
